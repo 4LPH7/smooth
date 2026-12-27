@@ -314,6 +314,12 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Start"));
             l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
+            l.pick(
+                tr("Arrange all apps"),
+                "",
+                picks!(cfg.search.all_apps_layout, search.all_apps_layout; tr("List") => smooth_core::applist::AppsLayout::List, tr("Grid") => smooth_core::applist::AppsLayout::Grid),
+            );
+            l.toggle(tr("Phone Link"), tr("Show Phone Link beside Start"), cfg.search.phone_link, |c| c.search.phone_link ^= true);
             l.section(tr("Good to know"));
             l.note(tr("Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
         }

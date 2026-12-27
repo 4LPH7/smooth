@@ -99,6 +99,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "start" => What::Start,
+        "start-grid" => {
+            st.cfg.search.all_apps_layout = smooth_core::applist::AppsLayout::Grid;
+            What::Start
+        }
+        "start-phone" => {
+            st.phone = Some(smooth_core::phone::PhoneState::sample());
+            st.phone_installed = true;
+            What::Start
+        }
         "search" => {
             st.drafts.insert(Field::Search, TextBox::new("no"));
             st.field = Some(Field::Search);
