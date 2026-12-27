@@ -5,6 +5,10 @@ use serde_json::Value;
 
 /// Hard cap before reading the companion file from disk.
 pub const MAX_CARD_BYTES: u64 = 512 * 1024;
+/// Hard cap for the embedded phone wallpaper image bytes.
+pub const MAX_WALLPAPER_BYTES: usize = 128 * 1024;
+/// Hard cap for an embedded recent-notification app icon.
+pub const MAX_ICON_BYTES: usize = 32 * 1024;
 const MAX_URL_LEN: usize = 512;
 const MAX_TEXT_LEN: usize = 96;
 const MAX_ACTIONS: usize = 4;
@@ -35,6 +39,8 @@ pub struct PhoneItem {
     pub title: String,
     pub sub: String,
     pub url: String,
+    /// Optional embedded app icon bytes from `StartMenuCompanion.json`.
+    pub icon: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +49,8 @@ pub struct PhoneState {
     pub connected: bool,
     pub battery: Option<u8>,
     pub charging: bool,
+    /// Optional embedded phone wallpaper bytes from `StartMenuCompanion.json`.
+    pub wallpaper: Option<Vec<u8>>,
     pub actions: Vec<PhoneAction>,
     pub recent: Vec<PhoneItem>,
 }
@@ -55,14 +63,77 @@ impl PhoneState {
             connected: true,
             battery: Some(84),
             charging: false,
+            wallpaper: None,
             actions: default_actions(),
             recent: vec![
-                PhoneItem { kind: ActionKind::Messages, title: "Ola".into(), sub: "Are we still meeting at 6?".into(), url: "ms-phone:messages".into() },
-                PhoneItem { kind: ActionKind::Calls, title: "Missed call".into(), sub: "Alex · 14:20".into(), url: "ms-phone:calling".into() },
-                PhoneItem { kind: ActionKind::Notifications, title: "Calendar".into(), sub: "Design review in 15 min".into(), url: "ms-phone:phonenotifications".into() },
+                PhoneItem { kind: ActionKind::Messages, title: "Ola".into(), sub: "Are we still meeting at 6?".into(), url: "ms-phone:messages".into(), icon: None },
+                PhoneItem { kind: ActionKind::Calls, title: "Missed call".into(), sub: "Alex · 14:20".into(), url: "ms-phone:calling".into(), icon: None },
+                PhoneItem { kind: ActionKind::Notifications, title: "Calendar".into(), sub: "Design review in 15 min".into(), url: "ms-phone:phonenotifications".into(), icon: None },
             ],
         }
     }
+}
+
+/// Strictly decode `data:image/(png|jpeg|webp);base64,…` up to `max_bytes` (fail-closed).
+pub fn decode_data_image(url: &str, max_bytes: usize) -> Option<Vec<u8>> {
+    let prefix_len = ["data:image/png;base64,", "data:image/jpeg;base64,", "data:image/jpg;base64,", "data:image/webp;base64,"]
+        .into_iter()
+        .find(|p| url.as_bytes().get(..p.len()).is_some_and(|head| head.eq_ignore_ascii_case(p.as_bytes())))?
+        .len();
+    let payload = url.get(prefix_len..)?;
+    let max_b64 = max_bytes.checked_mul(4)?.checked_div(3)?.checked_add(8)?;
+    if payload.len() > max_b64 {
+        return None;
+    }
+    let val = |b: u8| match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity((payload.len() / 4) * 3);
+    let mut q = [0u8; 4];
+    let mut n = 0usize;
+    let mut pads = 0usize;
+    for &b in payload.as_bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            if n < 2 || pads >= 2 {
+                return None;
+            }
+            pads += 1;
+            q[n] = 0;
+            n += 1;
+        } else {
+            if pads > 0 {
+                return None;
+            }
+            q[n] = val(b)?;
+            n += 1;
+        }
+        if n == 4 {
+            out.push((q[0] << 2) | (q[1] >> 4));
+            if pads < 2 {
+                out.push((q[1] << 4) | (q[2] >> 2));
+            }
+            if pads == 0 {
+                out.push((q[2] << 6) | q[3]);
+            }
+            if out.len() > max_bytes {
+                return None;
+            }
+            n = 0;
+            pads = 0;
+        }
+    }
+    if n != 0 || out.is_empty() {
+        return None;
+    }
+    Some(out)
 }
 
 /// Strictly allow only `ms-phone:` URIs without control characters.
@@ -183,6 +254,55 @@ fn alts_in(v: &Value, out: &mut Vec<String>) {
     }
 }
 
+fn first_image_in(v: &Value, max_bytes: usize) -> Option<Vec<u8>> {
+    match v {
+        Value::Object(m) => {
+            if m.get("type").and_then(Value::as_str) == Some("Image") {
+                if let Some(u) = m.get("url").and_then(Value::as_str) {
+                    if let Some(bytes) = decode_data_image(u, max_bytes) {
+                        return Some(bytes);
+                    }
+                }
+            }
+            for k in ["items", "columns", "body", "images"] {
+                if let Some(val) = m.get(k) {
+                    if let Some(bytes) = first_image_in(val, max_bytes) {
+                        return Some(bytes);
+                    }
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(|x| first_image_in(x, max_bytes)),
+        _ => None,
+    }
+}
+
+/// Phone Link renders the live phone wallpaper as `images[0]` inside a stacked `ImageSet`.
+fn phone_wallpaper(v: &Value) -> Option<Vec<u8>> {
+    match v {
+        Value::Object(m) => {
+            if m.get("type").and_then(Value::as_str) == Some("ImageSet") && m.get("stacked").and_then(Value::as_bool) == Some(true) {
+                if let Some(url) = m.get("images").and_then(Value::as_array).and_then(|a| a.first()).and_then(|i| i.get("url")).and_then(Value::as_str) {
+                    if let Some(bytes) = decode_data_image(url, MAX_WALLPAPER_BYTES) {
+                        return Some(bytes);
+                    }
+                }
+            }
+            for k in ["body", "columns", "items"] {
+                if let Some(val) = m.get(k) {
+                    if let Some(bytes) = phone_wallpaper(val) {
+                        return Some(bytes);
+                    }
+                }
+            }
+            None
+        }
+        Value::Array(arr) => arr.iter().find_map(phone_wallpaper),
+        _ => None,
+    }
+}
+
 fn walk_select_actions(v: &Value, actions: &mut Vec<PhoneAction>, recent: &mut Vec<PhoneItem>) {
     let Value::Object(m) = v else {
         if let Value::Array(arr) = v {
@@ -202,14 +322,16 @@ fn walk_select_actions(v: &Value, actions: &mut Vec<PhoneAction>, recent: &mut V
                     let label = texts.into_iter().next().unwrap_or_else(|| default_label(kind).into());
                     actions.push(PhoneAction { kind, label, url });
                 } else if texts.len() >= 2 && recent.len() < MAX_RECENT {
-                    recent.push(PhoneItem { kind, title: texts[0].clone(), sub: texts[1].clone(), url });
+                    let icon = first_image_in(v, MAX_ICON_BYTES);
+                    recent.push(PhoneItem { kind, title: texts[0].clone(), sub: texts[1].clone(), url, icon });
                 }
             }
             ActionKind::Notifications => {
                 if let Some(title) = texts.first() {
                     if recent.len() < MAX_RECENT {
                         let sub = texts.get(1).cloned().unwrap_or_default();
-                        recent.push(PhoneItem { kind, title: title.clone(), sub, url });
+                        let icon = first_image_in(v, MAX_ICON_BYTES);
+                        recent.push(PhoneItem { kind, title: title.clone(), sub, url, icon });
                     }
                 }
             }
@@ -252,7 +374,8 @@ pub fn parse(raw: &str) -> Option<PhoneState> {
     let mut alts = Vec::new();
     alts_in(&root, &mut alts);
     let disconnected = alts.iter().any(|a| a.contains("disconnect") || a.contains("offline") || a.contains("not connected"));
-    let charging = alts.iter().any(|a| a.contains("charg"));
+    let charging = alts.iter().any(|a| a.contains("charg") && !a.contains("not charg") && !a.contains("discharg"));
+    let wallpaper = phone_wallpaper(&Value::Array(body.clone()));
 
     let mut actions = Vec::new();
     let mut recent = Vec::new();
@@ -273,7 +396,7 @@ pub fn parse(raw: &str) -> Option<PhoneState> {
     if disconnected {
         recent.clear();
     }
-    Some(PhoneState { name, connected: !disconnected, battery, charging, actions, recent })
+    Some(PhoneState { name, connected: !disconnected, battery, charging, wallpaper, actions, recent })
 }
 
 #[cfg(test)]
@@ -340,5 +463,36 @@ mod tests {
         assert!(parse("").is_none());
         assert!(parse("{}").is_none());
         assert!(parse("not json").is_none());
+    }
+
+    #[test]
+    fn decodes_wallpaper_and_recent_icon_and_guards_charging() {
+        // "hi!" => "aGkh", "\x89PNG" => "iVBORw=="
+        let card = r#"{
+            "body": [
+                {"type": "ColumnSet", "columns": [
+                    {"type": "Column", "items": [
+                        {"type": "ImageSet", "stacked": true, "images": [
+                            {"type": "Image", "url": "data:image/png;base64,aGkh"},
+                            {"type": "Image", "url": "data:image/png;base64,iVBORw=="}
+                        ]}
+                    ]}
+                ]},
+                {"type": "TextBlock", "weight": "Bolder", "text": "Pixel"},
+                {"type": "Image", "altText": "Battery not charging"},
+                {"type": "ColumnSet", "selectAction": {"type": "Action.OpenUrl", "url": "ms-phone:phonenotifications?id=2"}, "items": [
+                    {"type": "Image", "url": "data:image/png;base64,iVBORw=="},
+                    {"type": "TextBlock", "text": "Notes"},
+                    {"type": "TextBlock", "text": "Updated"}
+                ]}
+            ]
+        }"#;
+        let st = parse(card).unwrap();
+        assert!(!st.charging);
+        assert_eq!(st.wallpaper.as_deref(), Some(b"hi!".as_slice()));
+        assert_eq!(st.recent[0].icon.as_deref(), Some(b"\x89PNG".as_slice()));
+        assert!(decode_data_image("data:image/svg+xml;base64,PHN2Zz4=", 1024).is_none());
+        assert!(decode_data_image("data:image/png;base64,aGkh", 2).is_none());
+        assert!(decode_data_image("data:image/png;base64,aG=h", 1024).is_none());
     }
 }

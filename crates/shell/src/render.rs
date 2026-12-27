@@ -104,6 +104,20 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Start
         }
         "start-phone" => {
+            let mut bgra = Vec::with_capacity(72 * 128 * 4);
+            for y in 0..128u32 {
+                for x in 0..72u32 {
+                    let (u, v) = (x as f32 / 71.0, y as f32 / 127.0);
+                    let glow = ((u - 0.62).hypot(v - 0.36) * 2.1).clamp(0.0, 1.0);
+                    let r = (232.0 * (1.0 - glow) + 38.0 * glow - 18.0 * v).clamp(0.0, 255.0) as u8;
+                    let g = (146.0 * (1.0 - glow) + 64.0 * glow + 26.0 * (1.0 - v)).clamp(0.0, 255.0) as u8;
+                    let b = (118.0 * (1.0 - glow) + 92.0 * glow + 12.0 * v).clamp(0.0, 255.0) as u8;
+                    bgra.extend_from_slice(&[b, g, r, 255]);
+                }
+            }
+            let px = Pixels { w: 72, h: 128, bgra };
+            let tint = smooth_core::color::accent(&px.rgba());
+            st.phone_wall = Some((Bitmap::new(px.w, px.h, px.bgra), tint));
             st.phone = Some(smooth_core::phone::PhoneState::sample());
             st.phone_installed = true;
             What::Start
