@@ -6,7 +6,7 @@ use smooth_core::layout::land;
 use smooth_core::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -560,6 +560,32 @@ fn is_bubble(h: HWND) -> bool {
         GetWindowRect(h, &mut r).is_ok() && GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m).as_bool() && bubble_size(r, m.rcMonitor)
     }
 }
+/// Whether the shell is currently replacing Windows' volume/brightness OSD bubbles.
+pub static HIDE_BUBBLE: AtomicBool = AtomicBool::new(false);
+static VOLUME_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+static BUBBLE_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+
+fn tick_ms() -> u64 {
+    unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }
+}
+/// Hint the WinEvent hook thread that volume just changed, so the native OSD hides with zero hop.
+pub fn note_volume_recent() {
+    VOLUME_UNTIL_MS.store(tick_ms() + 400, Relaxed);
+}
+/// Hint the WinEvent hook thread that Smooth's pill owns the current OSD burst (volume or brightness).
+pub fn note_bubble_taken() {
+    BUBBLE_UNTIL_MS.store(tick_ms() + 1500, Relaxed);
+}
+fn maybe_hide_bubble(h: HWND) {
+    if !HIDE_BUBBLE.load(Relaxed) {
+        return;
+    }
+    let now = tick_ms();
+    if now <= VOLUME_UNTIL_MS.load(Relaxed) || now <= BUBBLE_UNTIL_MS.load(Relaxed) || crate::power::panel_changed_now().is_some() {
+        // Hide directly on the hook thread before the first compositor frame can flash.
+        let _ = unsafe { ShowWindowAsync(h, SW_HIDE) };
+    }
+}
 /// Hide it, if it is still what it was. Explorer shows it again by itself the next time, whether we are there or not.
 pub fn hide_bubble(h: isize) {
     let h = hwnd(h);
@@ -619,10 +645,28 @@ pub fn watch(post: Post<Change>) {
                 Change::Moved
             }
             EVENT_OBJECT_UNCLOAKED => {
-                if crate::theme::active() && unsafe { GetAncestor(h, GA_ROOT) } == h {
-                    crate::theme::shown(id(h), class(h));
+                let c = class(h);
+                match c.as_str() {
+                    "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {
+                        crate::taskbar::cover_window(h);
+                        let now = Instant::now();
+                        if SHOWN.get().is_some_and(|t| now - t < MOVES) {
+                            return;
+                        }
+                        SHOWN.set(Some(now));
+                        Change::Taskbar
+                    }
+                    ISLAND if is_bubble(h) => {
+                        maybe_hide_bubble(h);
+                        return tell(Change::Bubble(id(h)));
+                    }
+                    _ => {
+                        if crate::theme::active() && unsafe { GetAncestor(h, GA_ROOT) } == h {
+                            crate::theme::shown(id(h), c);
+                        }
+                        Change::List
+                    }
                 }
-                Change::List
             }
             EVENT_OBJECT_SHOW => {
                 let c = class(h);
@@ -631,7 +675,10 @@ pub fn watch(post: Post<Change>) {
                         // Hide right away before throttling follow-up notifications.
                         crate::taskbar::cover_window(h);
                     }
-                    ISLAND if is_bubble(h) => return tell(Change::Bubble(id(h))),
+                    ISLAND if is_bubble(h) => {
+                        maybe_hide_bubble(h);
+                        return tell(Change::Bubble(id(h)));
+                    }
                     _ => {
                         if crate::theme::active() && unsafe { GetAncestor(h, GA_ROOT) } == h {
                             crate::theme::shown(id(h), c);

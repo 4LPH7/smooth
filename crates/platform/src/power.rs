@@ -1,6 +1,6 @@
 //! Battery, power modes and plans, screen brightness.
 use crate::Post;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::OnceLock;
 use windows::core::*;
@@ -165,7 +165,10 @@ fn ac_plugged() -> Option<bool> {
         _ => None,
     }
 }
-fn panel_level(b: [u8; 3], plugged: Option<bool>) -> f32 {
+/// Last known built-in panel brightness (0–100), or -1 before the first read.
+static PANEL_PCT: AtomicI32 = AtomicI32::new(-1);
+
+fn panel_pct(b: [u8; 3], plugged: Option<bool>) -> i32 {
     let raw = match b[0] {
         1 => b[1],
         2 => b[2],
@@ -177,25 +180,52 @@ fn panel_level(b: [u8; 3], plugged: Option<bool>) -> f32 {
             }
         }
     };
-    raw.min(100) as f32 / 100.0
+    raw.min(100) as i32
 }
-/// The laptop's own panel.
-fn panel(set: Option<f32>) -> Option<f32> {
+#[cfg(test)]
+fn panel_level(b: [u8; 3], plugged: Option<bool>) -> f32 {
+    panel_pct(b, plugged) as f32 / 100.0
+}
+/// Fast `\\.\LCD` check for the WinEvent hook thread; returns `Some(level)` if the panel
+/// brightness changed since the last known read without mutating `PANEL_PCT`.
+pub fn panel_changed_now() -> Option<f32> {
+    let prev = PANEL_PCT.load(Ordering::Relaxed);
+    if prev < 0 {
+        return None;
+    }
+    let now = query_panel_pct()?;
+    (now != prev).then_some(now as f32 / 100.0)
+}
+fn query_panel_pct() -> Option<i32> {
     unsafe {
         let h = CreateFileW(w!(r"\\.\LCD"), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, Default::default(), None).ok()?;
         let mut n = 0u32;
-        let r = if let Some(v) = set {
-            let v = v.clamp(0.0, 1.0);
-            let p = (v * 100.0).round() as u8;
-            let b = [3u8, p, p];
-            DeviceIoControl(h, SET, Some(b.as_ptr() as _), 3, None, 0, Some(&mut n), None).ok().map(|_| v)
-        } else {
-            let mut b = [0u8; 3];
-            DeviceIoControl(h, QUERY, None, 0, Some(b.as_mut_ptr() as _), 3, Some(&mut n), None).ok().filter(|_| n == 3).map(|_| panel_level(b, ac_plugged()))
-        };
+        let mut b = [0u8; 3];
+        let r = DeviceIoControl(h, QUERY, None, 0, Some(b.as_mut_ptr() as _), 3, Some(&mut n), None).ok().filter(|_| n == 3).map(|_| panel_pct(b, ac_plugged()));
         let _ = CloseHandle(h);
         r
     }
+}
+/// The laptop's own panel.
+fn panel(set: Option<f32>) -> Option<f32> {
+    let out = if let Some(v) = set {
+        unsafe {
+            let h = CreateFileW(w!(r"\\.\LCD"), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, Default::default(), None).ok()?;
+            let mut n = 0u32;
+            let v = v.clamp(0.0, 1.0);
+            let p = (v * 100.0).round() as u8;
+            let b = [3u8, p, p];
+            let r = DeviceIoControl(h, SET, Some(b.as_ptr() as _), 3, None, 0, Some(&mut n), None).ok().map(|_| v);
+            let _ = CloseHandle(h);
+            r
+        }
+    } else {
+        query_panel_pct().map(|p| p as f32 / 100.0)
+    };
+    if let Some(v) = out {
+        PANEL_PCT.store((v.clamp(0.0, 1.0) * 100.0).round() as i32, Ordering::Relaxed);
+    }
+    out
 }
 /// A monitor on a cable, through DDC/CI. Each call takes tens of milliseconds.
 fn external(m: isize, set: Option<f32>) -> Option<f32> {
@@ -400,12 +430,24 @@ pub fn brightness(post: Post<(Vec<Screen>, bool)>) -> Sender<Cmd> {
                     let prev = screens.iter().find(|s| s.monitor == m).map(|s| s.level);
                     let mut now = panel(None);
                     if wait && now == prev {
-                        match rx.recv_timeout(std::time::Duration::from_millis(50)) {
-                            Ok(next) => {
-                                pending = Some(next);
-                                continue;
+                        let mut interrupted = false;
+                        for ms in [15, 35] {
+                            match rx.recv_timeout(std::time::Duration::from_millis(ms)) {
+                                Ok(next) => {
+                                    pending = Some(next);
+                                    interrupted = true;
+                                    break;
+                                }
+                                Err(_) => {
+                                    now = panel(None);
+                                    if now != prev {
+                                        break;
+                                    }
+                                }
                             }
-                            Err(_) => now = panel(None),
+                        }
+                        if interrupted {
+                            continue;
                         }
                     }
                     if let Some(lvl) = now {

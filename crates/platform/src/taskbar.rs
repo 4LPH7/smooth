@@ -149,32 +149,53 @@ pub fn hide() {
         cover();
     });
 }
+fn needs_autohide(state: u32) -> bool {
+    state & ABS_AUTOHIDE == 0
+}
 /// Hide a single Explorer taskbar window immediately without calling `ABM_SETSTATE`, which
 /// can make Explorer re-evaluate and re-show secondary taskbars.
 pub fn cover_window(h: HWND) {
-    if RETURNED.load(SeqCst) || !hidden() || !is_explorer_bar(h) {
+    if RETURNED.load(SeqCst) || !hidden() || !unsafe { IsWindowVisible(h).as_bool() } || !is_explorer_bar(h) {
         return;
     }
     unsafe {
-        if IsWindowVisible(h).as_bool() {
-            // Not waiting: if Explorer hangs, the hook thread must not hang with it.
-            let _ = ShowWindowAsync(h, SW_HIDE);
-        }
+        // Not waiting: if Explorer hangs, the hook thread must not hang with it.
+        let _ = ShowWindowAsync(h, SW_HIDE);
     }
 }
-/// Hide what Explorer has shown again.
+/// Hide what Explorer has shown again. Checks visibility before opening the owning process so
+/// periodic safety calls cost almost nothing while the taskbar stays hidden.
 pub fn cover() {
     if RETURNED.load(SeqCst) || !hidden() {
         return;
     }
-    for h in explorer_bars() {
-        unsafe {
-            if IsWindowVisible(h).as_bool() {
-                // Not waiting: if Explorer hangs, the bar must not hang with it.
-                let _ = ShowWindowAsync(h, SW_HIDE);
+    unsafe {
+        for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+            let mut after = None;
+            while let Ok(h) = FindWindowExW(None, after, class, None) {
+                if IsWindowVisible(h).as_bool() && is_explorer_bar(h) {
+                    // Not waiting: if Explorer hangs, the bar must not hang with it.
+                    let _ = ShowWindowAsync(h, SW_HIDE);
+                }
+                after = Some(h);
             }
         }
     }
+}
+/// Re-apply `ABS_AUTOHIDE` only if Explorer reset its taskbar state back to always-on-top,
+/// without provoking Explorer when auto-hide is already set.
+pub fn ensure_autohide() {
+    cover();
+    ask(|| {
+        if RETURNED.load(SeqCst) || !hidden() {
+            return;
+        }
+        let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32;
+        if needs_autohide(state) {
+            set_state(ABS_AUTOHIDE);
+            cover();
+        }
+    });
 }
 /// After Explorer restarted: its new taskbar knows nothing of the old one.
 pub fn cover_again() {
@@ -332,6 +353,13 @@ mod tests {
         }
     }
 
+    #[test]
+    fn needs_autohide_detects_always_on_top() {
+        assert!(needs_autohide(ABS_ALWAYSONTOP));
+        assert!(needs_autohide(0));
+        assert!(!needs_autohide(ABS_AUTOHIDE));
+        assert!(!needs_autohide(ABS_AUTOHIDE | ABS_ALWAYSONTOP));
+    }
     #[test]
     fn explorer_exe_matches_only_explorer_binary() {
         assert!(is_explorer_exe(r"C:\Windows\explorer.exe"));

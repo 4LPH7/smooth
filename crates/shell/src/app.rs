@@ -781,11 +781,17 @@ impl App {
                 } else if self.st.cfg.look.theme_windows || self.st.cfg.look.sync_windows_theme {
                     self.sync_window_theme();
                 }
+                if !self.run.trial && self.st.cfg.general.replace_taskbar {
+                    taskbar::ensure_autohide();
+                }
                 self.after(Tick::Display, 400);
             }
             Ev::Display => self.after(Tick::Display, 400),
             Ev::Resumed => {
                 self.woke = true;
+                if !self.run.trial && self.st.cfg.general.replace_taskbar {
+                    taskbar::ensure_autohide();
+                }
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
                 for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
@@ -802,6 +808,9 @@ impl App {
                 self.dirty |= topic::CLOCK;
                 if on && !was {
                     self.woke = true;
+                    if !self.run.trial && self.st.cfg.general.replace_taskbar {
+                        taskbar::ensure_autohide();
+                    }
                     self.after(Tick::Display, 600);
                 }
             }
@@ -822,6 +831,9 @@ impl App {
                 self.after(Tick::CoverAgain, 1500);
             }
             Ev::Strip => {
+                if !self.run.trial && self.st.cfg.general.replace_taskbar {
+                    taskbar::ensure_autohide();
+                }
                 for s in &mut self.screens {
                     s.check_strip(&self.st);
                 }
@@ -972,8 +984,11 @@ impl App {
                     let turned = st.sound.device == s.device && (st.sound.volume, st.sound.muted) != (s.volume, s.muted);
                     st.sound = s;
                     self.dirty |= topic::SOUND;
-                    if turned && self.bubble.1.volume(Instant::now()) {
-                        self.instead_of_bubble(smooth_core::bubble::Kind::Volume);
+                    if turned {
+                        wins::note_volume_recent();
+                        if self.bubble.1.volume(Instant::now()) {
+                            self.instead_of_bubble(smooth_core::bubble::Kind::Volume);
+                        }
                     }
                 }
             }
@@ -1336,6 +1351,9 @@ impl App {
             for s in &mut self.screens {
                 s.check_strip(&self.st);
             }
+            if !self.run.trial && self.st.cfg.general.replace_taskbar {
+                taskbar::ensure_autohide();
+            }
             return;
         }
         self.start_over();
@@ -1370,6 +1388,7 @@ impl App {
     fn instead_of_bubble(&mut self, kind: smooth_core::bubble::Kind) {
         // Whoever leaves the volume keys to Windows wants its bubble, and in a game nothing of ours is in the way.
         if keys::VOLUME.load(Relaxed) && !self.game {
+            wins::note_bubble_taken();
             wins::hide_bubble(self.bubble.0);
             match kind {
                 smooth_core::bubble::Kind::Volume => self.volume_shown(),
@@ -1386,6 +1405,7 @@ impl App {
         let alt_tab = !self.run.trial && g.alt_tab;
         keys::ALT_TAB.store(alt_tab, Relaxed);
         keys::VOLUME.store(on && g.media_keys, Relaxed);
+        wins::HIDE_BUBBLE.store(on && g.media_keys, Relaxed);
         // The list of Windows does the job when ours has nothing to show.
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
@@ -1516,6 +1536,9 @@ impl App {
 
     /// Step aside on screens where something covers everything; respect the Start and switcher preferences in games.
     pub fn look_around(&mut self) {
+        if !self.run.trial && self.st.cfg.general.replace_taskbar {
+            taskbar::cover();
+        }
         let foreground = wins::foreground();
         // Start takes focus from the game. Keep checking the window it will return to.
         let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
