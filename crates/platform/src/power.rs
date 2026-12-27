@@ -146,6 +146,11 @@ pub struct Screen {
 #[derive(Clone, Copy, Debug)]
 pub enum Cmd {
     Refresh,
+    /// Fast read of the built-in panel after Windows showed its OSD bubble.
+    /// `wait` retries once after 50 ms for drivers that ramp brightness after the bubble appears.
+    Probe {
+        wait: bool,
+    },
     Set(isize, f32),
 }
 
@@ -358,24 +363,26 @@ fn level(m: isize, own: Option<isize>, set: Option<f32>) -> Option<f32> {
     (own == Some(m)).then(|| panel(set)).flatten().or_else(|| hdr(m, set)).or_else(|| external(m, set))
 }
 
-pub fn brightness(post: Post<Vec<Screen>>) -> Sender<Cmd> {
+pub fn brightness(post: Post<(Vec<Screen>, bool)>) -> Sender<Cmd> {
     let (tx, rx) = channel::<Cmd>();
     crate::util::thread("brightness", move || {
         let mut screens: Vec<Screen> = vec![];
+        let mut pending: Option<Cmd> = None;
         let own = |all: &[crate::util::Monitor]| own_panel(all, built_in_names().as_deref());
-        while let Ok(first) = rx.recv() {
+        while let Some(first) = pending.take().or_else(|| rx.recv().ok()) {
             // A dragged slider sends many values; only the last one for each screen matters.
-            let (mut look, mut set) = (false, vec![]);
+            let (mut look, mut probe, mut set) = (false, None::<bool>, vec![]);
             for c in std::iter::once(first).chain(rx.try_iter()) {
                 match c {
                     Cmd::Refresh => look = true,
+                    Cmd::Probe { wait } => probe = Some(probe.unwrap_or(false) || wait),
                     Cmd::Set(m, v) => {
                         set.retain(|s: &(isize, f32)| s.0 != m);
                         set.push((m, v.clamp(0.0, 1.0)));
                     }
                 }
             }
-            let mine = if set.is_empty() { None } else { own(&crate::util::monitors()) };
+            let mine = if set.is_empty() && probe.is_none() { None } else { own(&crate::util::monitors()) };
             for (m, v) in set {
                 if level(m, mine, Some(v)).is_some() {
                     if let Some(s) = screens.iter_mut().find(|s| s.monitor == m) {
@@ -387,7 +394,29 @@ pub fn brightness(post: Post<Vec<Screen>>) -> Sender<Cmd> {
                 let all = crate::util::monitors();
                 let mine = own(&all);
                 screens = all.iter().filter_map(|m| level(m.id, mine, None).map(|level| Screen { monitor: m.id, level })).collect();
-                post(screens.clone());
+                post((screens.clone(), false));
+            } else if let Some(wait) = probe {
+                if let Some(m) = mine {
+                    let prev = screens.iter().find(|s| s.monitor == m).map(|s| s.level);
+                    let mut now = panel(None);
+                    if wait && now == prev {
+                        match rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                            Ok(next) => {
+                                pending = Some(next);
+                                continue;
+                            }
+                            Err(_) => now = panel(None),
+                        }
+                    }
+                    if let Some(lvl) = now {
+                        if let Some(s) = screens.iter_mut().find(|s| s.monitor == m) {
+                            s.level = lvl;
+                        } else {
+                            screens.push(Screen { monitor: m, level: lvl });
+                        }
+                    }
+                }
+                post((screens.clone(), true));
             }
         }
     });

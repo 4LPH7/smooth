@@ -531,7 +531,7 @@ impl App {
         }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
+        let ends = [self.st.volume_until, self.st.brightness_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
@@ -973,7 +973,7 @@ impl App {
                     st.sound = s;
                     self.dirty |= topic::SOUND;
                     if turned && self.bubble.1.volume(Instant::now()) {
-                        self.instead_of_bubble();
+                        self.instead_of_bubble(smooth_core::bubble::Kind::Volume);
                     }
                 }
             }
@@ -983,10 +983,29 @@ impl App {
                     self.dirty |= topic::NET;
                 }
             }
-            Msg::Screens(v) => {
+            Msg::Screens((v, probed)) => {
                 if !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..)) {
-                    st.screens = v;
-                    self.dirty |= topic::SOUND;
+                    let changed_level = v.iter().find(|s| st.screens.iter().any(|o| o.monitor == s.monitor && (o.level - s.level).abs() > 0.001)).map(|s| s.level);
+                    if st.screens.is_empty() {
+                        if let Some(first) = v.first() {
+                            st.brightness = first.level;
+                        }
+                    }
+                    if st.screens != v {
+                        st.screens = v;
+                        self.dirty |= topic::SOUND;
+                    }
+                    let now = Instant::now();
+                    if let Some(lvl) = changed_level {
+                        st.brightness = lvl;
+                        if self.bubble.1.brightness(now) {
+                            self.instead_of_bubble(smooth_core::bubble::Kind::Brightness);
+                        }
+                    } else if probed {
+                        if let Some(kind) = self.bubble.1.ongoing(now) {
+                            self.instead_of_bubble(kind);
+                        }
+                    }
                 }
             }
             Msg::Schemes((mode, plans)) => {
@@ -1013,8 +1032,18 @@ impl App {
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
-                if self.bubble.1.window(Instant::now()) {
-                    self.instead_of_bubble();
+                let now = Instant::now();
+                if self.bubble.1.volume_recent(now) {
+                    self.bubble.1.window(now);
+                    self.instead_of_bubble(smooth_core::bubble::Kind::Volume);
+                } else if keys::VOLUME.load(Relaxed) && !self.game {
+                    let ongoing = self.bubble.1.window(now);
+                    if matches!(ongoing, Some(smooth_core::bubble::Kind::Brightness)) {
+                        self.instead_of_bubble(smooth_core::bubble::Kind::Brightness);
+                        let _ = self.to.light.send(power::Cmd::Probe { wait: false });
+                    } else {
+                        let _ = self.to.light.send(power::Cmd::Probe { wait: ongoing.is_none() });
+                    }
                 }
             }
             Msg::Windows(wins::Change::Taskbar) => {
@@ -1337,12 +1366,15 @@ impl App {
         self.look_around();
     }
 
-    /// Something other than the keys has changed the volume, and Windows is about to say so.
-    fn instead_of_bubble(&mut self) {
+    /// Something other than the volume keys has changed volume or brightness, and Windows is about to say so.
+    fn instead_of_bubble(&mut self, kind: smooth_core::bubble::Kind) {
         // Whoever leaves the volume keys to Windows wants its bubble, and in a game nothing of ours is in the way.
         if keys::VOLUME.load(Relaxed) && !self.game {
             wins::hide_bubble(self.bubble.0);
-            self.volume_shown();
+            match kind {
+                smooth_core::bubble::Kind::Volume => self.volume_shown(),
+                smooth_core::bubble::Kind::Brightness => self.brightness_shown(self.st.brightness),
+            }
         }
     }
     fn take_keys(&self) {
@@ -1590,7 +1622,7 @@ impl App {
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        st.volume_until.is_some_and(|t| t > now) || st.brightness_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {
