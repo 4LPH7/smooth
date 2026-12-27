@@ -3,6 +3,11 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.2
+
+- Smooth waits for the Windows taskbar to clear its space on slower PCs, including after wake or an Explorer restart.
+- Only the affected screen waits. Other monitors keep their bars, and repeated display changes queue fewer requests to Explorer.
+
 ## 0.6.1
 
 - Smooth rechecks the taskbar after you minimise or restore a window, so it can return without a manual refresh.

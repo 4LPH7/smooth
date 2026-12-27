@@ -624,8 +624,13 @@ impl App {
                 self.look_around();
                 self.after(Tick::Look, 2000);
             }
-            Tick::Cover => taskbar::cover(),
-            Tick::CoverAgain => taskbar::cover_again(),
+            Tick::Cover => self.check_taskbars(),
+            Tick::CoverAgain => {
+                if !self.run.trial && self.st.cfg.general.replace_taskbar {
+                    taskbar::ensure_autohide();
+                    self.check_taskbars();
+                }
+            }
             Tick::Tip => self.show_tip(),
             Tick::DragActivate => self.drag_activate(),
             Tick::Unhover => {
@@ -793,6 +798,7 @@ impl App {
             Ev::Display => self.after(Tick::Display, 400),
             Ev::Resumed => {
                 self.woke = true;
+                self.check_taskbars();
                 if !self.run.trial && self.st.cfg.general.replace_taskbar {
                     taskbar::ensure_autohide();
                 }
@@ -825,8 +831,9 @@ impl App {
             }
             Ev::Explorer => {
                 // A new taskbar knows nothing about the old one, nor about our strips.
-                if !self.run.trial {
+                if !self.run.trial && self.st.cfg.general.replace_taskbar {
                     taskbar::cover_again();
+                    self.check_taskbars();
                 }
                 for s in &mut self.screens {
                     s.forget_strip();
@@ -1072,8 +1079,8 @@ impl App {
                 }
             }
             Msg::Windows(wins::Change::Taskbar) => {
-                if !self.run.trial {
-                    taskbar::cover();
+                if !self.run.trial && self.st.cfg.general.replace_taskbar {
+                    self.check_taskbars();
                     self.after(Tick::Cover, 300);
                 }
             }
@@ -1460,8 +1467,23 @@ impl App {
             taskbar::give_back(Duration::ZERO);
             self.st.tray.clear();
         }
+        self.check_taskbars();
         self.reserve();
     }
+
+    fn check_taskbars(&mut self) {
+        let bars = if !self.run.trial && self.st.cfg.general.replace_taskbar { taskbar::cover_and_check() } else { Vec::new() };
+        let mut retry = false;
+        for screen in &mut self.screens {
+            let waiting = taskbar::overlaps(&bars, screen.area(&self.st));
+            screen.wait_for_explorer(waiting);
+            retry |= waiting;
+        }
+        if retry {
+            self.after(Tick::Cover, 100);
+        }
+    }
+
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
     fn reserve(&mut self) {
         let c = &self.st.cfg;
@@ -1564,9 +1586,7 @@ impl App {
 
     /// Step aside on screens where something covers everything; respect the Start and switcher preferences in games.
     pub fn look_around(&mut self) {
-        if !self.run.trial && self.st.cfg.general.replace_taskbar {
-            taskbar::cover();
-        }
+        self.check_taskbars();
         let foreground = wins::foreground();
         // Start takes focus from the game. Keep checking the window it will return to.
         let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };

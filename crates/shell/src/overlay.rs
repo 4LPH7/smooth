@@ -172,6 +172,8 @@ pub struct Overlay {
     alone: bool,
     /// What was out of sight goes to its new place unseen.
     unseen: bool,
+    waiting_for_explorer: bool,
+    input_hidden: std::cell::Cell<bool>,
     /// Something is full screen here, and the edge belongs to it.
     kept_off: bool,
     hide_at: Option<Instant>,
@@ -234,6 +236,8 @@ impl Overlay {
             side: Side::Here,
             alone: false,
             unseen: false,
+            waiting_for_explorer: false,
+            input_hidden: Default::default(),
             kept_off: false,
             hide_at: None,
         };
@@ -775,6 +779,9 @@ impl Overlay {
     }
     fn wake(&mut self) {
         self.hide_at = None;
+        if self.waiting_for_explorer {
+            return;
+        }
         win::visible(self.show, true);
         win::raise(self.show);
         win::raise(self.input);
@@ -871,7 +878,20 @@ impl Overlay {
     }
     /// For games: not even the thread at the edge stays.
     pub fn vanish(&self, gone: bool) {
-        win::visible(self.input, !gone);
+        self.input_hidden.set(gone);
+        win::visible(self.input, !gone && !self.waiting_for_explorer);
+    }
+
+    /// Keep both the drawing and hit-test windows out of Explorer's way.
+    pub fn wait_for_explorer(&mut self, waiting: bool) {
+        if std::mem::replace(&mut self.waiting_for_explorer, waiting) == waiting {
+            return;
+        }
+        win::visible(self.show, !waiting && self.side != Side::Gone);
+        win::visible(self.input, !waiting && !self.input_hidden.get());
+        if !waiting {
+            self.raise();
+        }
     }
 
     /// Finish what was scheduled. Returns when to look again.

@@ -131,15 +131,20 @@ pub fn finish(time: Duration) -> bool {
 }
 
 /// It is being given back, so nobody may hide it again.
-static RETURNED: AtomicBool = AtomicBool::new(false);
+static RETURNED: AtomicBool = AtomicBool::new(true);
+static CHECK_PENDING: AtomicBool = AtomicBool::new(false);
 
 pub fn hidden() -> bool {
     note().exists()
 }
 pub fn hide() {
+    // The state query can outlast startup. Detect overlap immediately, but leave
+    // Explorer untouched until its original settings are safely on disk.
+    RETURNED.store(false, SeqCst);
     ask(|| {
         let state = (!hidden()).then(|| unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32);
         if state.is_some_and(|s| smooth_core::store::write_atomic(&note(), s.to_string().as_bytes()).is_err()) {
+            RETURNED.store(true, SeqCst);
             return;
         }
         RETURNED.store(false, SeqCst);
@@ -158,35 +163,65 @@ pub fn cover_window(h: HWND) {
     if RETURNED.load(SeqCst) || !hidden() || !unsafe { IsWindowVisible(h).as_bool() } || !is_explorer_bar(h) {
         return;
     }
+    request_hide(h);
+}
+
+fn request_hide(h: HWND) {
     unsafe {
-        // Not waiting: if Explorer hangs, the hook thread must not hang with it.
-        let _ = ShowWindowAsync(h, SW_HIDE);
+        if !ShowWindowAsync(h, SW_HIDE).as_bool() {
+            let flags = SWP_ASYNCWINDOWPOS | SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
+            let _ = SetWindowPos(h, None, 0, 0, 0, 0, flags);
+        }
     }
 }
 /// Hide what Explorer has shown again. Checks visibility before opening the owning process so
 /// periodic safety calls cost almost nothing while the taskbar stays hidden.
 pub fn cover() {
-    if RETURNED.load(SeqCst) || !hidden() {
-        return;
+    cover_and_check();
+}
+
+/// ShowWindowAsync only queues the request. Report the rectangles still on screen
+/// so Smooth can yield until Explorer actually processes it.
+pub fn cover_and_check() -> Vec<RECT> {
+    let mut visible = Vec::new();
+    if RETURNED.load(SeqCst) {
+        return visible;
     }
     unsafe {
         for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
             let mut after = None;
             while let Ok(h) = FindWindowExW(None, after, class, None) {
                 if IsWindowVisible(h).as_bool() && is_explorer_bar(h) {
-                    // Not waiting: if Explorer hangs, the bar must not hang with it.
-                    let _ = ShowWindowAsync(h, SW_HIDE);
+                    if hidden() && !RETURNED.load(SeqCst) {
+                        request_hide(h);
+                    }
+                    let mut r = RECT::default();
+                    if IsWindowVisible(h).as_bool() && !crate::wins::cloaked(h) && GetWindowRect(h, &mut r).is_ok() {
+                        visible.push(r);
+                    }
                 }
                 after = Some(h);
             }
         }
     }
+    visible
 }
+
+/// Ignore the thin activation edge left by Explorer's auto-hide mode.
+pub fn overlaps(bars: &[RECT], (l, t, r, b): (i32, i32, i32, i32)) -> bool {
+    bars.iter().any(|bar| bar.right.min(r) - bar.left.max(l) > 2 && bar.bottom.min(b) - bar.top.max(t) > 2)
+}
+
 /// Re-apply `ABS_AUTOHIDE` only if Explorer reset its taskbar state back to always-on-top,
 /// without provoking Explorer when auto-hide is already set.
 pub fn ensure_autohide() {
     cover();
+    // Display and work-area changes can arrive faster than Explorer answers.
+    if CHECK_PENDING.swap(true, SeqCst) {
+        return;
+    }
     ask(|| {
+        CHECK_PENDING.store(false, SeqCst);
         if RETURNED.load(SeqCst) || !hidden() {
             return;
         }
@@ -216,13 +251,13 @@ pub fn give_back(time: Duration) {
 }
 /// Put everything back. Safe to call at any time, from any process, but it waits for Explorer.
 pub fn restore() {
+    RETURNED.store(true, SeqCst);
     let Ok(t) = std::fs::read_to_string(note()) else { return };
     let bars = explorer_bars();
     if bars.is_empty() {
         // Explorer is not running; it will start with a visible taskbar and the note stays for later.
         return;
     }
-    RETURNED.store(true, SeqCst);
     let show = || {
         for h in &bars {
             unsafe {
@@ -351,6 +386,17 @@ mod tests {
             }
             DestroyWindow(h).unwrap();
         }
+    }
+
+    #[test]
+    fn only_wait_for_the_taskbar_on_the_same_edge_and_monitor() {
+        let area = (-1920, 1020, 0, 1080);
+        let bar = RECT { left: -1920, top: 1040, right: 0, bottom: 1080 };
+        assert!(overlaps(&[bar], area));
+        assert!(!overlaps(&[bar], (0, 1020, 1920, 1080)));
+        assert!(!overlaps(&[bar], (-1920, 0, 0, 60)));
+        assert!(!overlaps(&[RECT { top: 1078, ..bar }], area));
+        assert!(!overlaps(&[], area));
     }
 
     #[test]
