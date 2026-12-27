@@ -254,6 +254,10 @@ pub struct SearchCfg {
     pub recent: bool,
     /// Every app below the pins in Start; without it the search still finds them.
     pub all_apps: bool,
+    /// How All apps are arranged in Start: alphabetical 2-column list or classic tile grid.
+    pub all_apps_layout: crate::applist::AppsLayout,
+    /// Show the Windows Phone Link companion sidebar beside Start when a phone is connected.
+    pub phone_link: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -371,7 +375,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true }
+        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, all_apps_layout: crate::applist::AppsLayout::List, phone_link: true }
     }
 }
 impl Default for Alerts {

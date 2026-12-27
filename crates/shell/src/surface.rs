@@ -756,6 +756,13 @@ impl Page {
             None => Ok(false),
         }
     }
+    pub fn scroll_to(&mut self, cx: &Cx, w: &What, to: f32) -> Result<bool> {
+        let spring = cx.motion.follow().map(|s| Spring::new(s.omega, 1.0));
+        match self.body.as_mut().filter(|b| b.limit() > 0.0) {
+            Some(b) => b.go(cx, w, to, spring).map(|_| true),
+            None => Ok(false),
+        }
+    }
 
     fn leave(&self, time: Duration) -> Result<()> {
         fade(&self.root, None, 0.0, time, Duration::ZERO)?;

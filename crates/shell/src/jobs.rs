@@ -50,6 +50,7 @@ pub enum Msg {
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),
     Recent(Vec<(String, String)>),
+    Phone(Option<smooth_core::phone::PhoneState>),
     Files(String, Vec<os::files::Hit>),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
@@ -314,6 +315,11 @@ pub fn files(link: &Link, query: String) {
             }
         }
     });
+}
+
+pub fn phone(link: &Link) {
+    let link = link.clone();
+    thread("phone", move || link.send(Msg::Phone(os::phone::read())));
 }
 
 pub fn weather(link: &Link, t: &Town) {

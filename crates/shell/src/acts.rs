@@ -348,6 +348,19 @@ impl App {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
             }
+            Act::ScrollTo(to) => {
+                if let Some(n) = self.screens.iter().position(|s| s.m.id == at.monitor) {
+                    let _ = self.screens[n].with(&self.st, self.motion, at.slot, |cx, s| {
+                        let what = s.what.clone();
+                        s.page.scroll_to(cx, &what, to as f32)
+                    });
+                }
+            }
+            Act::StartLayout(layout) => self.set(move |c| c.search.all_apps_layout = layout),
+            Act::RecentMore => {
+                self.st.recent_more = !self.st.recent_more;
+                self.dirty |= topic::VIEW;
+            }
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
