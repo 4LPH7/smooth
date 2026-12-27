@@ -42,6 +42,7 @@ pub enum Tick {
     /// Something the pill shows has run out.
     Pill,
     Windows,
+    WindowsSettled,
     /// Is anything covering a screen?
     Look,
     Cover,
@@ -603,9 +604,12 @@ impl App {
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
             Tick::Level => self.level(),
-            Tick::Windows => {
+            Tick::Windows | Tick::WindowsSettled => {
                 self.windows();
                 self.look_around();
+                if t == Tick::WindowsSettled {
+                    self.raise_bars();
+                }
             }
             Tick::Passing => {
                 if let Some(p) = self.passing.take() {
@@ -868,14 +872,18 @@ impl App {
         }
         if ACTIVATED.contains(&code) {
             self.activated();
-            for s in &self.screens {
-                // A tray app's own popup must be free to appear over Quick settings.
-                if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
-                    s.raise();
-                }
-            }
+            self.raise_bars();
         }
         self.after(Tick::Windows, 40);
+    }
+
+    fn raise_bars(&self) {
+        for s in &self.screens {
+            // A tray app's own popup must be free to appear over Quick settings.
+            if !self.tray_menu.as_ref().is_some_and(|menu| menu.input == s.input) {
+                s.raise();
+            }
+        }
     }
     /// Something is about to be started: its window is to have the keyboard.
     pub fn expect(&mut self) {
@@ -1036,13 +1044,15 @@ impl App {
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
+            Msg::Windows(wins::Change::Minimise) => {
+                // MINIMIZESTART can precede the change to IsIconic. Recheck after the
+                // animation, when the restored window has also settled in the z-order.
+                self.after(Tick::Windows, 40);
+                self.later(Tick::WindowsSettled, 350);
+            }
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
-                if self.game {
-                    self.after(Tick::Windows, 40);
-                } else {
-                    self.after(Tick::Look, 60);
-                }
+                self.after(Tick::Windows, 40);
             }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
             Msg::Windows(wins::Change::Bubble(h)) => {
