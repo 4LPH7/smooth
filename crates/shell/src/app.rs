@@ -1150,8 +1150,20 @@ impl App {
                 self.dirty |= topic::SEARCH;
             }
             Msg::Phone(p) => {
-                if st.phone != p {
-                    st.phone = p;
+                let next_state = p.as_ref().map(|m| &m.state);
+                if st.phone.as_ref() != next_state {
+                    match p {
+                        Some(m) => {
+                            st.phone_wall = m.wall.map(|px| (Bitmap::new(px.w, px.h, px.bgra), m.tint));
+                            st.phone_icons = m.icons.into_iter().map(|opt| opt.map(|px| Bitmap::new(px.w, px.h, px.bgra))).collect();
+                            st.phone = Some(m.state);
+                        }
+                        None => {
+                            st.phone = None;
+                            st.phone_wall = None;
+                            st.phone_icons.clear();
+                        }
+                    }
                     self.dirty |= topic::VIEW;
                 }
             }

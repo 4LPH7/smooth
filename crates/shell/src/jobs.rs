@@ -50,7 +50,7 @@ pub enum Msg {
     Pins(Vec<smooth_core::tasks::Shortcut>),
     Name(String, String),
     Recent(Vec<(String, String)>),
-    Phone(Option<smooth_core::phone::PhoneState>),
+    Phone(Option<PhoneMedia>),
     Files(String, Vec<os::files::Hit>),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
@@ -317,9 +317,25 @@ pub fn files(link: &Link, query: String) {
     });
 }
 
+/// Parsed Phone Link companion card with images already decoded off the UI thread.
+pub struct PhoneMedia {
+    pub state: smooth_core::phone::PhoneState,
+    pub wall: Option<os::image::Pixels>,
+    pub tint: Option<smooth_core::color::Color>,
+    pub icons: Vec<Option<os::image::Pixels>>,
+}
+
 pub fn phone(link: &Link) {
     let link = link.clone();
-    thread("phone", move || link.send(Msg::Phone(os::phone::read())));
+    thread("phone", move || {
+        let out = os::phone::read().map(|state| {
+            let wall = state.wallpaper.as_deref().and_then(|b| os::image::decode(b, 256).ok());
+            let tint = wall.as_ref().and_then(|p| smooth_core::color::accent(&p.rgba()));
+            let icons = state.recent.iter().map(|r| r.icon.as_deref().and_then(|b| os::image::decode(b, 96).ok())).collect();
+            PhoneMedia { state, wall, tint, icons }
+        });
+        link.send(Msg::Phone(out));
+    });
 }
 
 pub fn weather(link: &Link, t: &Town) {

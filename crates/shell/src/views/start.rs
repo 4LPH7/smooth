@@ -8,7 +8,7 @@ use smooth_core::{rect, Rect};
 
 const PAD: f32 = 18.0;
 const MAIN_W: f32 = 640.0;
-const SIDE_W: f32 = 268.0;
+const SIDE_W: f32 = 276.0;
 const SIDE_GAP: f32 = 16.0;
 const COLS: usize = 6;
 const TILE: f32 = 80.0;
@@ -86,7 +86,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     };
     let list = 30.0 + pins * TILE + if rec > 0.0 { 30.0 + rec * RECENT_ROW } else { 0.0 } + apps;
     let w = if show_phone(st, ctx) { MAIN_W + SIDE_GAP + SIDE_W } else { MAIN_W };
-    let min_h = if show_phone(st, ctx) { 490.0 } else { 0.0 };
+    let min_h = if show_phone(st, ctx) { 524.0 } else { 0.0 };
     (w, (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).max(min_h).min(ctx.h - 24.0))
 }
 
@@ -279,27 +279,49 @@ fn action_label(kind: ActionKind, fallback: &str) -> &str {
 }
 
 fn draw_phone(ui: &mut Ui, mut a: Rect, phone: &PhoneState) {
-    let c = ui.c;
-    // Header: phone icon, device name, status dot, pop-out button.
-    let mut head = a.cut_top(38.0);
-    let open = head.cut_right(32.0).center(30.0, 30.0);
-    ui.icon_button(open, g::WINDOW, tr("Open Phone Link"), Act::Url("ms-phone:".into())).tip = Some(tr("Open Phone Link").into());
-    ui.p.icon(g::PHONE, head.cut_left(22.0), 16.0, c.text);
-    head.cut_left(6.0);
-    let dot = rect(head.x, head.cy() - 3.5, 7.0, 7.0);
-    ui.p.fill(dot, 3.5, if phone.connected { c.good } else { c.faint });
-    head.cut_left(13.0);
-    ui.text(&phone.name, head, 14.0, 600, c.text);
+    use smooth_core::color::Color;
+    let (st, c) = (ui.st, ui.c);
+    let tint = st.phone_wall.as_ref().and_then(|(_, t)| *t).unwrap_or(c.accent);
 
-    a.cut_top(8.0);
-    // Connection + battery card.
-    let card = a.cut_top(54.0);
-    ui.card(card);
-    let mut inner = card.inset(12.0, 10.0);
-    let mut top = inner.cut_top(20.0);
+    // Continuity hero card: live miniature phone with real wallpaper + circular battery ring.
+    let hero = a.cut_top(118.0);
+    ui.p.fill_gradient(hero, 18.0, &[(0.0, tint.alpha(if c.dark { 0.22 } else { 0.14 })), (1.0, c.card)], true);
+    ui.p.stroke(hero, 18.0, 0.75, tint.mix(c.rim, 0.55).alpha(if c.dark { 0.24 } else { 0.45 }));
+    let mut hi = hero.inset(12.0, 12.0);
+    let phone_r = hi.cut_left(54.0);
+    // Hardware bezel.
+    ui.p.fill(phone_r, 12.5, smooth_core::color::rgb(0x0b0b0f));
+    ui.p.stroke(phone_r, 12.5, 1.2, if c.dark { Color::WHITE.alpha(0.28) } else { Color::BLACK.alpha(0.22) });
+    let screen = phone_r.inset(2.5, 2.5);
+    match &st.phone_wall {
+        Some((bmp, _)) => ui.p.image(bmp, screen, 10.0, 1.0),
+        None => ui.p.fill_gradient(screen, 10.0, &[(0.0, tint.mix(smooth_core::color::rgb(0x1f2430), 0.55)), (1.0, smooth_core::color::rgb(0x101319))], false),
+    }
+    // Top scrim keeps the miniature clock readable over any wallpaper.
+    ui.p.fill_gradient(rect(screen.x, screen.y, screen.w, 34.0), 10.0, &[(0.0, Color::BLACK.alpha(0.42)), (1.0, Color::BLACK.alpha(0.0))], false);
+    // Dynamic Island capsule + lock-screen clock + home indicator.
+    ui.p.fill(rect(screen.cx() - 7.5, screen.y + 4.0, 15.0, 3.6), 1.8, Color::BLACK.alpha(0.85));
+    let clock = st.clock(smooth_core::date::minutes(st.now));
+    ui.center(&clock, rect(screen.x + 2.0, screen.y + 12.5, screen.w - 4.0, 14.0), 10.0, 600, Color::WHITE.alpha(0.95));
+    ui.p.fill(rect(screen.cx() - 8.5, screen.bottom() - 5.2, 17.0, 2.0), 1.0, Color::WHITE.alpha(0.72));
+    ui.p.stroke(screen, 10.0, 0.5, Color::WHITE.alpha(0.14));
+    ui.spot(phone_r, tr("Open Phone Link"), 12.5, Act::Url("ms-phone:".into())).tip = Some(tr("Open Phone Link").into());
+
+    hi.cut_left(14.0);
+    let mut top = hi.cut_top(24.0);
+    let open = top.cut_right(26.0).center(24.0, 24.0);
+    ui.icon_button(open, g::WINDOW, tr("Open Phone Link"), Act::Url("ms-phone:".into())).tip = Some(tr("Open Phone Link").into());
+    ui.text(&phone.name, top, 14.5, 600, c.text);
+
+    let mut status_row = hi.cut_top(18.0);
+    let dot = rect(status_row.x, status_row.cy() - 3.0, 6.0, 6.0);
+    ui.p.fill(dot, 3.0, if phone.connected { c.good } else { c.faint });
+    status_row.cut_left(11.0);
+    ui.text(if phone.connected { tr("Connected") } else { tr("Not connected") }, status_row, 11.5, 400, c.dim);
+
     if let Some(pct) = phone.battery {
-        let i = ((pct as usize) + 5) / 10;
-        let gl = if phone.charging { g::CHARGING[i.min(10)] } else { g::BATTERY[i.min(10)] };
+        let mut bat = hi.cut_bottom(40.0);
+        let ring = bat.cut_left(36.0);
         let col = if pct < 15 && !phone.charging {
             c.bad
         } else if pct <= 25 && !phone.charging {
@@ -307,41 +329,34 @@ fn draw_phone(ui: &mut Ui, mut a: Rect, phone: &PhoneState) {
         } else {
             c.good
         };
-        ui.p.icon(gl, top.cut_left(20.0), 14.0, col);
+        ui.p.ring(ring.cx(), ring.cy(), 13.5, 3.2, pct as f32 / 100.0, col, c.track);
+        ui.p.icon(if phone.charging { g::BOLT } else { g::PHONE }, ring, 10.5, if phone.charging { col } else { c.dim });
+        bat.cut_left(10.0);
         let pct_txt = format!("{pct}%");
-        let w = ui.p.measure(&pct_txt, 13.0, 600) + 8.0;
-        let mut t = top;
-        ui.text(&pct_txt, t.cut_left(w), 13.0, 600, c.text);
-        let status = if phone.charging {
-            tr("Charging")
-        } else if phone.connected {
-            tr("Connected")
+        if phone.charging {
+            ui.text(&pct_txt, rect(bat.x, bat.y + 3.0, bat.w, 19.0), 16.0, 600, c.text);
+            ui.text(tr("Charging"), rect(bat.x, bat.y + 21.0, bat.w, 15.0), 11.0, 400, col);
         } else {
-            tr("Not connected")
-        };
-        ui.right(status, t, 11.5, 400, c.dim);
-        inner.cut_top(6.0);
-        let bar = inner.cut_top(5.0);
-        ui.p.fill(bar, 2.5, c.track);
-        ui.p.fill(rect(bar.x, bar.y, (bar.w * pct as f32 / 100.0).max(if pct > 0 { 5.0 } else { 0.0 }), bar.h), 2.5, col);
-    } else {
-        let status = if phone.connected { tr("Connected") } else { tr("Not connected") };
-        ui.text(status, top, 12.5, 600, if phone.connected { c.good } else { c.dim });
+            ui.text(&pct_txt, bat, 17.0, 600, c.text);
+        }
     }
 
-    a.cut_top(14.0);
-    // 2×2 Quick Actions.
+    a.cut_top(12.0);
+    // 2×2 Quick Actions with soft circular icon badges.
     for row in phone.actions.chunks(2) {
         let line = a.cut_top(62.0);
         for (act, r) in row.iter().zip(line.columns(2, 8.0)) {
-            let q = r.inset(0.0, 2.0);
-            ui.card(q);
+            let q = r.inset(0.0, 1.0);
+            ui.p.fill(q, 14.0, c.card);
+            ui.p.stroke(q, 14.0, 0.75, c.rim.alpha(if c.dark { 0.09 } else { 0.55 }));
             let label = action_label(act.kind, &act.label);
-            ui.spot(q, label, 12.0, Act::Url(act.url.clone()));
-            ui.p.icon(action_glyph(act.kind), rect(q.x, q.y + 10.0, q.w, 20.0), 17.0, c.accent);
-            ui.center(label, rect(q.x + 6.0, q.bottom() - 24.0, q.w - 12.0, 18.0), 11.5, 600, c.text);
+            ui.spot(q, label, 14.0, Act::Url(act.url.clone()));
+            let badge = rect(q.cx() - 14.0, q.y + 8.5, 28.0, 28.0);
+            ui.p.fill(badge, 14.0, c.accent.alpha(if c.dark { 0.16 } else { 0.12 }));
+            ui.p.icon(action_glyph(act.kind), badge, 14.0, c.accent);
+            ui.center(label, rect(q.x + 6.0, q.bottom() - 21.5, q.w - 12.0, 17.0), 11.5, 600, c.text);
         }
-        a.cut_top(6.0);
+        a.cut_top(8.0);
     }
 
     // Bottom footer inside companion sidebar.
@@ -350,24 +365,40 @@ fn draw_phone(ui: &mut Ui, mut a: Rect, phone: &PhoneState) {
     ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Url("ms-phone:settings".into())).tip = Some(tr("Settings").into());
     ui.button(foot, Some(g::PHONE), tr("Open Phone Link"), Kind::Quiet, Act::Url("ms-phone:".into()));
 
-    if !phone.recent.is_empty() && a.h >= 66.0 {
-        a.cut_top(6.0);
-        ui.text(tr("Recent"), a.cut_top(26.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-        for item in &phone.recent {
-            if a.h < 46.0 {
-                break;
-            }
-            let mut r = a.cut_top(46.0).inset(0.0, 2.0);
-            ui.spot(r, &item.title, 10.0, Act::Url(item.url.clone()));
-            r.cut_left(8.0);
-            ui.p.icon(action_glyph(item.kind), r.cut_left(22.0), 15.0, c.dim);
-            r.cut_left(8.0);
-            r.cut_right(8.0);
-            if item.sub.is_empty() {
-                ui.text(&item.title, r, 12.5, 600, c.text);
-            } else {
-                ui.text(&item.title, rect(r.x, r.y + 4.0, r.w, 18.0), 12.5, 600, c.text);
-                ui.text(&item.sub, rect(r.x, r.y + 21.0, r.w, 16.0), 11.0, 400, c.dim);
+    // Grouped Notification Center-style recent phone activity card.
+    if !phone.recent.is_empty() && a.h >= 74.0 {
+        a.cut_top(4.0);
+        ui.text(tr("Recent"), a.cut_top(24.0).inset(4.0, 0.0), 12.0, 600, c.dim);
+        let row_h = 48.0;
+        let max_rows = ((a.h - 6.0) / row_h).floor().max(0.0) as usize;
+        let shown = phone.recent.len().min(max_rows);
+        if shown > 0 {
+            let group = a.cut_top(shown as f32 * row_h);
+            ui.p.fill(group, 14.0, c.card);
+            ui.p.stroke(group, 14.0, 0.75, c.rim.alpha(if c.dark { 0.08 } else { 0.5 }));
+            let mut g_area = group;
+            for (i, item) in phone.recent[..shown].iter().enumerate() {
+                let row = g_area.cut_top(row_h);
+                if i > 0 {
+                    ui.p.fill(rect(row.x + 48.0, row.y, row.w - 58.0, 1.0), 0.0, c.line);
+                }
+                let mut r = row.inset(8.0, 2.0);
+                ui.spot(row, &item.title, if i == 0 || i + 1 == shown { 12.0 } else { 6.0 }, Act::Url(item.url.clone()));
+                let icon_r = r.cut_left(28.0).center(28.0, 28.0);
+                match st.phone_icons.get(i).and_then(|o| o.as_ref()) {
+                    Some(bmp) => ui.p.image(bmp, icon_r, 7.0, 1.0),
+                    None => {
+                        ui.p.fill(icon_r, 7.0, c.track);
+                        ui.p.icon(action_glyph(item.kind), icon_r, 14.0, c.dim);
+                    }
+                }
+                r.cut_left(10.0);
+                if item.sub.is_empty() {
+                    ui.text(&item.title, r, 12.5, 600, c.text);
+                } else {
+                    ui.text(&item.title, rect(r.x, r.y + 4.0, r.w, 18.0), 12.5, 600, c.text);
+                    ui.text(&item.sub, rect(r.x, r.y + 21.0, r.w, 16.0), 11.0, 400, c.dim);
+                }
             }
         }
     }

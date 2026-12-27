@@ -74,14 +74,28 @@ mod tests {
         println!("installed={} host={} has_card={} parsed={}", installed(), host, has_card, parsed.is_some());
         if let Some(st) = parsed {
             let all_ms_phone = st.actions.iter().all(|a| a.url.starts_with("ms-phone:")) && st.recent.iter().all(|r| r.url.starts_with("ms-phone:"));
+            let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+            let raw_wall_len = st.wallpaper.as_ref().map(Vec::len).unwrap_or(0);
+            let raw_icons = st.recent.iter().filter(|r| r.icon.is_some()).count();
+            let wall_res = st.wallpaper.as_deref().map(|b| crate::image::decode(b, 256));
+            let wall_dim = match &wall_res {
+                Some(Ok(p)) => format!("{}x{}", p.w, p.h),
+                Some(Err(e)) => format!("err:{:?}", e.code()),
+                None => "none".into(),
+            };
+            let recent_icons = st.recent.iter().filter(|r| r.icon.as_deref().is_some_and(|b| crate::image::decode(b, 96).is_ok())).count();
             println!(
-                "name_len={} connected={} has_battery={} charging={} actions={} recent={} all_ms_phone={}",
+                "name_len={} connected={} has_battery={} charging={} raw_wall_len={} wall={} actions={} recent={} raw_icons={} recent_icons={} all_ms_phone={}",
                 st.name.chars().count(),
                 st.connected,
                 st.battery.is_some(),
                 st.charging,
+                raw_wall_len,
+                wall_dim,
                 st.actions.len(),
                 st.recent.len(),
+                raw_icons,
+                recent_icons,
                 all_ms_phone
             );
             assert!(all_ms_phone);

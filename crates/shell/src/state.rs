@@ -420,6 +420,8 @@ pub struct State {
     pub recent: Vec<(String, String)>,
     pub recent_more: bool,
     pub phone: Option<smooth_core::phone::PhoneState>,
+    pub phone_wall: Option<(Rc<Bitmap>, Option<smooth_core::color::Color>)>,
+    pub phone_icons: Vec<Option<Rc<Bitmap>>>,
     pub phone_installed: bool,
     pub timer: Option<Timer>,
 
@@ -510,6 +512,8 @@ impl State {
             recent: vec![],
             recent_more: false,
             phone: None,
+            phone_wall: None,
+            phone_icons: vec![],
             phone_installed: os::phone::installed(),
             timer: None,
             tab: Tab::Stash,
