@@ -66,6 +66,7 @@ pub enum Menu {
     File(String),
     Bar(Option<smooth_core::config::Island>),
     System,
+    SystemMore,
     SystemAll,
     Power,
     /// The languages to choose from.
@@ -224,6 +225,7 @@ pub enum Act {
     RunDialog,
     Terminal(bool),
     Url(String),
+    SubMenu(Menu),
     Reveal(String),
     Copy(String),
     Town(Town),
@@ -416,6 +418,8 @@ pub struct State {
     pub wallpaper: Option<Rc<Bitmap>>,
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
+    /// Submenu currently open alongside a parent menu, so its parent row stays highlighted.
+    pub active_sub: Option<Menu>,
     pub timer: Option<Timer>,
 
     // The interface itself.
@@ -501,6 +505,7 @@ impl State {
             wallpaper: None,
             wallpapers: vec![],
             recent: vec![],
+            active_sub: None,
             timer: None,
             tab: Tab::Stash,
             day: Date::of(now),

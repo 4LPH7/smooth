@@ -11,6 +11,7 @@ use smooth_core::stash::StashKind;
 struct Item {
     glyph: char,
     label: String,
+    hint: Option<&'static str>,
     act: Act,
     bad: bool,
     sub: bool,
@@ -61,9 +62,13 @@ fn tool_item(t: smooth_core::sysmenu::Tool, i: &impl Fn(char, &str, Act) -> Opti
         FileExplorer => i(g::FOLDER, tr("File Explorer"), Act::Url(format!(r"{root}\explorer.exe"))),
         Search => i(g::SEARCH, tr("Search"), Act::Open(What::Start)),
         Run => i(g::WINDOW, tr("Run"), Act::RunDialog),
-        Power => sub(g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power))),
+        Power => sub(g::POWER, tr("Power"), Act::SubMenu(Menu::Power)),
         ShowDesktop => i(g::HIDE, tr("Show desktop"), Act::ShowDesktop),
     }
+    .map(|mut it| {
+        it.hint = smooth_core::sysmenu::shortcut(t);
+        it
+    })
 }
 
 fn group_tools(tools: &[smooth_core::sysmenu::Tool], i: &impl Fn(char, &str, Act) -> Option<Item>, sub: &impl Fn(char, &str, Act) -> Option<Item>) -> Vec<Option<Item>> {
@@ -81,9 +86,9 @@ fn group_tools(tools: &[smooth_core::sysmenu::Tool], i: &impl Fn(char, &str, Act
 }
 
 fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
-    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, sub: false });
-    let sub = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, sub: true });
-    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, sub: false });
+    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), hint: None, act, bad: false, sub: false });
+    let sub = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), hint: None, act, bad: false, sub: true });
+    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), hint: None, act, bad: true, sub: false });
     match m {
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
@@ -132,7 +137,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
-            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, sub: false };
+            let first = Item { glyph: QUESTION, label: question(st, id), hint: None, act: Act::None, bad: false, sub: false };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path) => {
@@ -152,7 +157,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             }
             v.extend([i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))), i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))), None]);
             if matches!(island, None | Some(smooth_core::config::Island::Pill)) {
-                v.push(sub(g::CODE, tr("System tools"), Act::Open(What::Menu(Menu::SystemAll))));
+                v.push(sub(g::CODE, tr("System tools"), Act::SubMenu(Menu::SystemAll)));
             }
             if !matches!(island, Some(smooth_core::config::Island::ShowDesktop)) && !st.cfg.bar.order.contains(&smooth_core::config::Island::ShowDesktop) {
                 v.push(i(g::HIDE, tr("Show desktop"), Act::ShowDesktop));
@@ -165,9 +170,13 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let mut v = group_tools(&tools, &i, &sub);
             if moved {
                 v.push(None);
-                v.push(sub(g::MORE, tr("System tools"), Act::Open(What::Menu(Menu::SystemAll))));
+                v.push(sub(g::MORE, tr("System tools"), Act::SubMenu(Menu::SystemMore)));
             }
             v
+        }
+        Menu::SystemMore => {
+            let tools = smooth_core::sysmenu::other_tools(&st.cfg.bar.order, st.battery.is_some());
+            group_tools(&tools, &i, &sub)
         }
         Menu::SystemAll => {
             let tools = smooth_core::sysmenu::all_tools(st.battery.is_some());
@@ -239,8 +248,12 @@ fn row_height(ctx: Ctx, items: &[Option<Item>]) -> f32 {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let v = items(st, ctx.monitor, m);
     let extra = if v.iter().flatten().any(|i| i.sub) { 18.0 } else { 0.0 };
-    let w = v.iter().flatten().map(|i| sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 });
-    let w = w.fold(120.0, f32::max).min(320.0);
+    let w = v.iter().flatten().map(|i| {
+        let base = sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 };
+        let hint = i.hint.map_or(0.0, |h| sh.measure(h, 11.0, 400, None).0 + 22.0);
+        base + hint
+    });
+    let w = w.fold(120.0, f32::max).min(360.0);
     let row = row_height(ctx, &v);
     (w.ceil() + 68.0 + extra, v.iter().map(|i| if i.is_some() { row } else { GAP }).sum::<f32>() + 14.0)
 }
@@ -261,6 +274,9 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
             ui.text(&i.label, r.inset(11.0, 0.0), 13.0, 600, c.text);
             continue;
         }
+        if matches!(&i.act, Act::SubMenu(sub_m) if ui.st.active_sub.as_ref() == Some(sub_m)) {
+            ui.p.fill(r, 11.0, c.glow);
+        }
         ui.spot(r, &i.label, 11.0, i.act);
         let mut q = r.inset(11.0, 0.0);
         let col = if i.bad { c.bad } else { c.text };
@@ -272,6 +288,11 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         if i.sub {
             ui.p.icon(g::RIGHT, q.cut_right(14.0), 10.0, c.faint);
             q.cut_right(4.0);
+        }
+        if let Some(h) = i.hint {
+            let hw = ui.p.measure(h, 11.0, 400) + 4.0;
+            ui.right(h, q.cut_right(hw), 11.0, 400, c.faint);
+            q.cut_right(8.0);
         }
         ui.text(&i.label, q, 13.0, 400, col);
     }

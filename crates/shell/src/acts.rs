@@ -39,12 +39,19 @@ impl App {
         }
     }
     pub fn act(&mut self, a: Act, at: At) {
-        // A menu is gone once something was chosen from it.
-        if at.slot == Slot::Menu {
+        // A menu is gone once something was chosen from it, unless it opens a cascading submenu.
+        if matches!(at.slot, Slot::Menu | Slot::SubMenu) && !matches!(a, Act::SubMenu(_)) {
             self.close_menu();
         }
         match a {
             Act::None | Act::Slide(_) => {}
+            Act::SubMenu(m) => {
+                if at.slot == Slot::Menu {
+                    self.open_sub(m, at.monitor, at.from);
+                } else {
+                    self.open_menu(What::Menu(m), at.monitor, at.x, at.y);
+                }
+            }
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
                 if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
