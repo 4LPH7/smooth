@@ -40,6 +40,35 @@ fn tool_group(t: smooth_core::sysmenu::Tool) -> u8 {
     }
 }
 
+/// Resolve a `Win+X` tool directly to its `Act` for fast keyboard access (`Win+X, U, U`, `Win+X, T`, etc.).
+pub fn tool_action(t: smooth_core::sysmenu::Tool, st: &State) -> Act {
+    use smooth_core::sysmenu::Tool::*;
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let msc = |name| Act::Url(format!(r"{root}\System32\{name}"));
+    match t {
+        InstalledApps => Act::Url("ms-settings:appsfeatures".into()),
+        MobilityCenter if st.battery.is_some() => msc("mblctr.exe"),
+        MobilityCenter => Act::None,
+        PowerSettings => Act::Url("ms-settings:powersleep".into()),
+        EventViewer => msc("eventvwr.msc"),
+        System => Act::Url("ms-settings:about".into()),
+        DeviceManager => msc("devmgmt.msc"),
+        NetworkSettings => Act::Url("ms-settings:network".into()),
+        DiskManagement => msc("diskmgmt.msc"),
+        ComputerManagement => msc("compmgmt.msc"),
+        ControlPanel => msc("control.exe"),
+        Terminal => Act::Terminal(false),
+        TerminalAdmin => Act::Terminal(true),
+        TaskManager => msc("taskmgr.exe"),
+        WindowsSettings => Act::Url("ms-settings:".into()),
+        FileExplorer => Act::Url(format!(r"{root}\explorer.exe")),
+        Search => Act::Open(What::Start),
+        Run => Act::RunDialog,
+        Power => Act::SubMenu(Menu::Power),
+        ShowDesktop => Act::ShowDesktop,
+    }
+}
+
 fn tool_item(t: smooth_core::sysmenu::Tool, i: &impl Fn(char, &str, Act) -> Option<Item>, sub: &impl Fn(char, &str, Act) -> Option<Item>) -> Option<Item> {
     use smooth_core::sysmenu::Tool::*;
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
@@ -170,7 +199,10 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let mut v = group_tools(&tools, &i, &sub);
             if moved {
                 v.push(None);
-                v.push(sub(g::MORE, tr("System tools"), Act::SubMenu(Menu::SystemMore)));
+                v.push(sub(g::MORE, tr("System tools"), Act::SubMenu(Menu::SystemMore)).map(|mut it| {
+                    it.hint = Some("P");
+                    it
+                }));
             }
             v
         }
@@ -193,14 +225,17 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.extend(smooth_core::i18n::locales().iter().map(|l| line(l.code, l.name())));
             v
         }
-        Menu::Power => vec![
-            i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
-            i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),
-            i(g::SIGN_OUT, tr("Sign out"), Act::Session(Session::SignOut)),
-            None,
-            i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
-            i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
-        ],
+        Menu::Power => {
+            let p = |glyph, label: &str, key: &'static str, s| Some(Item { glyph, label: label.into(), hint: Some(key), act: Act::Session(s), bad: false, sub: false });
+            vec![
+                p(g::LOCK, tr("Lock"), "L", Session::Lock),
+                p(g::MOON, tr("Sleep"), "S", Session::Sleep),
+                p(g::SIGN_OUT, tr("Sign out"), "I", Session::SignOut),
+                None,
+                p(g::RESTART, tr("Restart"), "R", Session::Restart),
+                p(g::POWER, tr("Shut down"), "U", Session::ShutDown),
+            ]
+        }
         Menu::Tray(pid, key) => {
             let (glyph, label) = if st.cfg.bar.tray_pins.contains(key) { (g::UNPIN, tr("Unpin from the bar")) } else { (g::PIN, tr("Pin to the bar")) };
             let mut rows = vec![i(glyph, label, super::quick::toggle_pin(key.clone()))];

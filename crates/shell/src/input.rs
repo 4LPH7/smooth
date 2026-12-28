@@ -848,6 +848,26 @@ impl App {
         match k {
             VK_ESCAPE if self.shown.sub.is_some() => return self.close_sub(),
             VK_ESCAPE if menu => return self.close_menu(),
+            VK_LEFT if self.shown.sub.is_some() => return self.close_sub(),
+            VK_RIGHT if menu && self.shown.sub.is_none() => {
+                if let Some((w, slot, place)) = self.focus.filter(|f| f.1 == Slot::Menu) {
+                    if let Some(n) = self.index(w) {
+                        let found = self.screens[n].spot(slot, place).and_then(|(s, r)| match &s.act {
+                            Act::SubMenu(m) => Some((m.clone(), self.screens[n].m.id, r)),
+                            _ => None,
+                        });
+                        if let Some((m, monitor, row)) = found {
+                            self.open_sub(m, monitor, row);
+                            return;
+                        }
+                    }
+                }
+            }
+            _ if menu && !ctrl && !win::held(VK_MENU) && (0x41..=0x5A).contains(&k.0) => {
+                if self.menu_mnemonic((k.0 as u8) as char) {
+                    return;
+                }
+            }
             VK_ESCAPE => {
                 match self.st.field {
                     Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {
@@ -1160,6 +1180,73 @@ impl App {
             }
         }
     }
+    /// Windows `Win+X` access keys (`Win+X, U, U` → Shut down; `U, R` → Restart; `U, S` → Sleep; etc.).
+    fn menu_mnemonic(&mut self, key: char) -> bool {
+        use smooth_core::sysmenu::{self, PowerKey};
+        let active = self.shown.sub.as_ref().or(self.shown.menu.as_ref());
+        let Some(panel) = active else { return false };
+        let monitor = panel.monitor;
+        let is_sub = self.shown.sub.is_some();
+        let menu = match &panel.what {
+            What::Menu(m) => m.clone(),
+            _ => return false,
+        };
+        let row_for = |a: &App, target: &Menu| -> Rect {
+            a.screens
+                .iter()
+                .find(|s| s.m.id == monitor)
+                .and_then(|s| s.surface(Slot::Menu))
+                .and_then(|surf| {
+                    surf.page
+                        .order()
+                        .into_iter()
+                        .find_map(|p| surf.page.spot(p).filter(|sp| matches!(&sp.act, Act::SubMenu(m) if m == target)).and_then(|_| surf.page.place(p).map(|r| r.offset(surf.rect.x, surf.rect.y))))
+                })
+                .unwrap_or(rect(0.0, 0.0, 0.0, 0.0))
+        };
+        match menu {
+            Menu::Power => {
+                let Some(pk) = sysmenu::power_for_key(key) else { return false };
+                let s = match pk {
+                    PowerKey::Lock => Session::Lock,
+                    PowerKey::Sleep => Session::Sleep,
+                    PowerKey::SignOut => Session::SignOut,
+                    PowerKey::Restart => Session::Restart,
+                    PowerKey::ShutDown => Session::ShutDown,
+                };
+                self.close_menu();
+                self.act(Act::Session(s), self.keyboard());
+                true
+            }
+            Menu::System | Menu::SystemMore | Menu::SystemAll => {
+                if key.eq_ignore_ascii_case(&'P') && menu == Menu::System && !is_sub {
+                    let (_, moved) = sysmenu::start_tools(&self.st.cfg.bar.order, self.st.battery.is_some());
+                    if moved {
+                        let row = row_for(self, &Menu::SystemMore);
+                        self.open_sub(Menu::SystemMore, monitor, row);
+                        return true;
+                    }
+                }
+                let Some(tool) = sysmenu::tool_for_key(key) else { return false };
+                let act = crate::views::menu::tool_action(tool, &self.st);
+                if matches!(act, Act::None) {
+                    return false;
+                }
+                if let Act::SubMenu(sub_m) = act {
+                    if !is_sub {
+                        let row = row_for(self, &sub_m);
+                        self.open_sub(sub_m, monitor, row);
+                    }
+                    return true;
+                }
+                self.close_menu();
+                self.act(act, self.keyboard());
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// What Windows does with Win and a letter. Only asked for when Windows did not get to see the keys.
     fn native(&mut self, k: VIRTUAL_KEY, shift: bool) {
         let program = match k {

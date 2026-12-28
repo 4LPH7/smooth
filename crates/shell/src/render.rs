@@ -231,6 +231,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-system" => What::Menu(Menu::System),
         "menu-system-more" => What::Menu(Menu::SystemMore),
         "menu-system-all" => What::Menu(Menu::SystemAll),
+        "menu-power" => What::Menu(Menu::Power),
         "menu-bar" => What::Menu(Menu::Bar(Some(Island::Pill))),
         "menu-cpu" => What::Menu(Menu::Bar(Some(Island::Cpu))),
         "menu-status" => What::Menu(Menu::Bar(Some(Island::Status))),
