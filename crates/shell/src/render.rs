@@ -229,6 +229,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-system" => What::Menu(Menu::System),
+        "menu-system-more" => What::Menu(Menu::SystemMore),
         "menu-system-all" => What::Menu(Menu::SystemAll),
         "menu-bar" => What::Menu(Menu::Bar(Some(Island::Pill))),
         "menu-cpu" => What::Menu(Menu::Bar(Some(Island::Cpu))),

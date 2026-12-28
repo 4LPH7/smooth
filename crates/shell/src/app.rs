@@ -50,6 +50,8 @@ pub enum Tick {
     Tip,
     /// Activate an app or window after hovering over it during a drag.
     DragActivate,
+    /// Open a cascading submenu after hovering its parent row.
+    SubMenu,
     /// The pointer left a preview.
     Unhover,
     /// Nothing has come of what was started.
@@ -232,6 +234,8 @@ pub struct App {
     pub taking: Option<crate::clips::Taking>,
     /// Dwell state for activating an app or window preview during an external drag.
     pub drag_hover: smooth_core::tasks::DragHover,
+    /// Pending submenu `(menu, monitor, parent_row_rect)` waiting on hover dwell.
+    pub sub_pending: Option<(Menu, isize, Rect)>,
     /// Bring what is selected into view after the next painting.
     pub reveal: bool,
     apps_at: Option<Instant>,
@@ -335,6 +339,7 @@ impl App {
             sketch: None,
             taking: None,
             drag_hover: smooth_core::tasks::DragHover::default(),
+            sub_pending: None,
             reveal: false,
             apps_at: None,
             apps_again: vec![],
@@ -624,6 +629,13 @@ impl App {
             Tick::CoverAgain => taskbar::cover_again(),
             Tick::Tip => self.show_tip(),
             Tick::DragActivate => self.drag_activate(),
+            Tick::SubMenu => {
+                if let Some((menu, monitor, row)) = self.sub_pending.take() {
+                    if self.shown.menu.as_ref().is_some_and(|p| p.monitor == monitor) {
+                        self.open_sub(menu, monitor, row);
+                    }
+                }
+            }
             Tick::Unhover => {
                 if self.soft {
                     self.close(false);
@@ -1908,13 +1920,32 @@ impl App {
         self.st.wifi_ask = None;
         self.st.drafts.remove(&Field::WifiPassword);
     }
+    pub fn close_sub(&mut self) {
+        self.sub_pending = None;
+        self.cancel(Tick::SubMenu);
+        if self.shown.sub.take().is_some() || self.st.active_sub.take().is_some() {
+            self.dirty |= topic::VIEW;
+        }
+    }
+    pub fn open_sub(&mut self, menu: Menu, monitor: isize, row: Rect) {
+        self.sub_pending = None;
+        self.cancel(Tick::SubMenu);
+        if self.shown.sub.as_ref().is_some_and(|p| p.what == What::Menu(menu.clone()) && p.monitor == monitor) {
+            return;
+        }
+        self.st.active_sub = Some(menu.clone());
+        self.shown.sub = Some(Panel { what: What::Menu(menu), monitor, from: row });
+        self.dirty |= topic::VIEW;
+    }
     pub fn close_menu(&mut self) {
+        self.close_sub();
         if self.shown.menu.take().is_some() {
             self.focus = None;
             self.dirty |= topic::VIEW;
         }
     }
     pub fn open_menu(&mut self, what: What, monitor: isize, x: f32, y: f32) {
+        self.close_sub();
         self.clear_tray_menu();
         self.shown.tip = None;
         self.cancel(Tick::Tip);

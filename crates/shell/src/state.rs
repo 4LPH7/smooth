@@ -66,6 +66,7 @@ pub enum Menu {
     File(String),
     Bar(Option<smooth_core::config::Island>),
     System,
+    SystemMore,
     SystemAll,
     Power,
     /// The languages to choose from.
@@ -227,6 +228,7 @@ pub enum Act {
     StartLayout(smooth_core::applist::AppsLayout),
     RecentMore,
     Url(String),
+    SubMenu(Menu),
     Reveal(String),
     Copy(String),
     Town(Town),
@@ -427,6 +429,8 @@ pub struct State {
     pub phone_wall: Option<(Rc<Bitmap>, Option<smooth_core::color::Color>)>,
     pub phone_icons: Vec<Option<Rc<Bitmap>>>,
     pub phone_installed: bool,
+    /// Submenu currently open alongside a parent menu, so its parent row stays highlighted.
+    pub active_sub: Option<Menu>,
     pub timer: Option<Timer>,
 
     // The interface itself.
@@ -519,6 +523,7 @@ impl State {
             phone_wall: None,
             phone_icons: vec![],
             phone_installed: os::phone::installed(),
+            active_sub: None,
             timer: None,
             tab: Tab::Stash,
             day: Date::of(now),

@@ -84,6 +84,24 @@ pub fn start_tools(on_bar: &[Island], has_battery: bool) -> (Vec<Tool>, bool) {
     (kept, moved)
 }
 
+/// Tools moved onto other taskbar islands (shown in Start's `System tools` submenu without duplicating Start).
+pub fn other_tools(on_bar: &[Island], has_battery: bool) -> Vec<Tool> {
+    all_tools(has_battery).into_iter().filter(|&t| owner(t, on_bar, has_battery).is_some()).collect()
+}
+
+/// Subtle right-aligned shortcut hint for well-known Windows shortcuts.
+pub fn shortcut(tool: Tool) -> Option<&'static str> {
+    match tool {
+        Tool::TaskManager => Some("Ctrl+Shift+Esc"),
+        Tool::WindowsSettings => Some("Win+I"),
+        Tool::FileExplorer => Some("Win+E"),
+        Tool::Search => Some("Win+S"),
+        Tool::Run => Some("Win+R"),
+        Tool::ShowDesktop => Some("Win+D"),
+        _ => None,
+    }
+}
+
 /// Contextual system tools shown at the top of a specific taskbar island's right-click menu.
 pub fn island_tools(island: Island, on_bar: &[Island], has_battery: bool) -> Vec<Tool> {
     let owned: Vec<Tool> = all_tools(has_battery).into_iter().filter(|&t| owner(t, on_bar, has_battery) == Some(island)).collect();
@@ -125,6 +143,18 @@ mod tests {
         assert_eq!(island_tools(Island::Network, &bar, true), vec![Tool::NetworkSettings]);
         assert_eq!(island_tools(Island::Status, &bar, true), vec![Tool::MobilityCenter, Tool::PowerSettings]);
         assert_eq!(island_tools(Island::ShowDesktop, &bar, true), vec![Tool::ShowDesktop]);
+    }
+
+    #[test]
+    fn other_tools_complements_start_without_overlap() {
+        let bar = [Island::Apps, Island::Pill, Island::Cpu, Island::Memory, Island::Status];
+        for has_battery in [false, true] {
+            let start: HashSet<Tool> = start_tools(&bar, has_battery).0.into_iter().collect();
+            let other: HashSet<Tool> = other_tools(&bar, has_battery).into_iter().collect();
+            let all: HashSet<Tool> = all_tools(has_battery).into_iter().collect();
+            assert!(start.is_disjoint(&other));
+            assert_eq!(&start | &other, all);
+        }
     }
 
     #[test]

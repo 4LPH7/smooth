@@ -245,7 +245,7 @@ impl App {
     /// Returns the new hit when it changed, or the current hit when unchanged.
     fn highlight(&mut self, n: usize, at: Option<(f32, f32)>) -> Option<(isize, Slot, Option<Place>)> {
         let win = self.screens[n].input;
-        let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).filter(|(s, _)| self.shown.menu.is_none() || *s == Slot::Menu).map(|(s, p)| (win, s, p));
+        let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).filter(|(s, _)| self.shown.menu.is_none() || matches!(*s, Slot::Menu | Slot::SubMenu)).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
         let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
         if hit == self.hover {
@@ -274,6 +274,34 @@ impl App {
             }
             if over_apps && !matches!(was, Some((w, Slot::Bar(Island::Apps), _)) if w == win) {
                 self.screens[n].magnify(at.map(|a| a.0), self.motion);
+            }
+        }
+        if self.shown.menu.is_some() {
+            match hit {
+                Some((_, Slot::Menu, Some(place))) => {
+                    let monitor = self.screens[n].m.id;
+                    let sub = self.screens[n].spot(Slot::Menu, place).and_then(|(s, r)| match &s.act {
+                        Act::SubMenu(m) => Some((m.clone(), r)),
+                        _ => None,
+                    });
+                    match sub {
+                        Some((m, row)) => {
+                            if self.shown.sub.as_ref().is_some_and(|p| p.what == What::Menu(m.clone()) && p.monitor == monitor) {
+                                self.sub_pending = None;
+                                self.cancel(Tick::SubMenu);
+                            } else {
+                                self.sub_pending = Some((m, monitor, row));
+                                self.after(Tick::SubMenu, 110);
+                            }
+                        }
+                        None => self.close_sub(),
+                    }
+                }
+                Some((_, Slot::SubMenu, _)) => {
+                    self.sub_pending = None;
+                    self.cancel(Tick::SubMenu);
+                }
+                _ => {}
             }
         }
         hit
@@ -358,7 +386,7 @@ impl App {
         self.hide_tip();
         self.show_focus(None);
         let hit = self.screens[n].hit(&self.st, x, y);
-        if self.shown.menu.is_some() && !matches!(hit, Some((Slot::Menu, _))) {
+        if self.shown.menu.is_some() && !matches!(hit, Some((Slot::Menu | Slot::SubMenu, _))) {
             self.close_menu();
             // The menu was in the way of whatever is under it: this click only closed it.
             return;
@@ -818,6 +846,7 @@ impl App {
         let menu = self.shown.menu.is_some();
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
+            VK_ESCAPE if self.shown.sub.is_some() => return self.close_sub(),
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
                 match self.st.field {

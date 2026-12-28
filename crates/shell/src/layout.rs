@@ -103,6 +103,13 @@ pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
     let top = if y + s.1 > ctx.h - MARGIN { y - s.1 } else { y };
     rect(x.clamp(MARGIN, (ctx.w - s.0 - MARGIN).max(MARGIN)), top.clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN)), s.0, s.1)
 }
+/// A cascading submenu next to a parent menu row; flips left when near the right edge.
+pub fn beside(ctx: Ctx, parent: Rect, row: Rect, s: (f32, f32)) -> Rect {
+    let right = parent.right() + 4.0;
+    let x = if right + s.0 <= ctx.w - MARGIN { right } else { (parent.x - 4.0 - s.0).max(MARGIN) };
+    let y = (row.y - 7.0).clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN));
+    rect(x, y, s.0, s.1)
+}
 pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
     rect(((ctx.w - s.0) / 2.0).round(), ((ctx.h - s.1) / 2.0 - 12.0).max(MARGIN).round(), s.0, s.1)
 }
@@ -255,6 +262,15 @@ mod tests {
                 assert!(menu.y >= apps.bottom() || menu.bottom() <= apps.y);
             }
         }
+    }
+    #[test]
+    fn submenu_sits_beside_parent_and_flips_left_near_edge() {
+        let (ctx, _) = screen(800.0, 600.0);
+        let r = beside(ctx, rect(40.0, 200.0, 220.0, 340.0), rect(47.0, 440.0, 206.0, 34.0), (200.0, 220.0));
+        assert_eq!(r.x, 264.0);
+        assert!(r.bottom() <= ctx.h - MARGIN);
+        let flipped = beside(ctx, rect(560.0, 200.0, 220.0, 340.0), rect(567.0, 440.0, 206.0, 34.0), (200.0, 220.0));
+        assert_eq!(flipped.x, 356.0);
     }
     #[test]
     fn panels_and_menus_stay_on_the_screen() {
