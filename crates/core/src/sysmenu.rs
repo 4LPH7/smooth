@@ -1,0 +1,151 @@
+//! Pure island-aware placement for Windows system tools (`Win+X` / bar context menus).
+//!
+//! Tools move onto matching taskbar islands when present so Start stays short;
+//! missing islands fall back to Start so no tool is ever unreachable.
+use crate::config::Island;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tool {
+    InstalledApps,
+    MobilityCenter,
+    PowerSettings,
+    EventViewer,
+    System,
+    DeviceManager,
+    NetworkSettings,
+    DiskManagement,
+    ComputerManagement,
+    ControlPanel,
+    Terminal,
+    TerminalAdmin,
+    TaskManager,
+    WindowsSettings,
+    FileExplorer,
+    Search,
+    Run,
+    Power,
+    ShowDesktop,
+}
+
+/// All Windows system tools in canonical Win+X order (`MobilityCenter` on laptops only).
+pub fn all_tools(has_battery: bool) -> Vec<Tool> {
+    let mut v = vec![Tool::InstalledApps];
+    if has_battery {
+        v.push(Tool::MobilityCenter);
+    }
+    v.extend([
+        Tool::PowerSettings,
+        Tool::EventViewer,
+        Tool::System,
+        Tool::DeviceManager,
+        Tool::NetworkSettings,
+        Tool::DiskManagement,
+        Tool::ComputerManagement,
+        Tool::ControlPanel,
+        Tool::Terminal,
+        Tool::TerminalAdmin,
+        Tool::TaskManager,
+        Tool::WindowsSettings,
+        Tool::FileExplorer,
+        Tool::Search,
+        Tool::Run,
+        Tool::Power,
+        Tool::ShowDesktop,
+    ]);
+    v
+}
+
+/// Returns the island that owns `tool` given the islands configured on the bar,
+/// or `None` when the tool stays in Start's compact system menu.
+pub fn owner(tool: Tool, on_bar: &[Island], has_battery: bool) -> Option<Island> {
+    let has = |i: Island| on_bar.contains(&i);
+    match tool {
+        Tool::MobilityCenter if !has_battery => None,
+        Tool::MobilityCenter | Tool::PowerSettings => has(Island::Status).then_some(Island::Status),
+        Tool::NetworkSettings => has(Island::Network).then_some(Island::Network).or_else(|| has(Island::Status).then_some(Island::Status)),
+        Tool::DiskManagement => has(Island::Disk).then_some(Island::Disk),
+        Tool::DeviceManager | Tool::EventViewer | Tool::ComputerManagement | Tool::TaskManager => has(Island::Cpu).then_some(Island::Cpu).or_else(|| has(Island::Memory).then_some(Island::Memory)),
+        Tool::ShowDesktop => has(Island::ShowDesktop).then_some(Island::ShowDesktop),
+        _ => None,
+    }
+}
+
+/// Tools shown in Start's right-click / `Win+X` menu, plus whether any were moved to bar islands.
+pub fn start_tools(on_bar: &[Island], has_battery: bool) -> (Vec<Tool>, bool) {
+    let mut kept = vec![];
+    let mut moved = false;
+    for tool in all_tools(has_battery) {
+        if owner(tool, on_bar, has_battery).is_some() {
+            moved = true;
+        } else {
+            kept.push(tool);
+        }
+    }
+    (kept, moved)
+}
+
+/// Contextual system tools shown at the top of a specific taskbar island's right-click menu.
+pub fn island_tools(island: Island, on_bar: &[Island], has_battery: bool) -> Vec<Tool> {
+    let owned: Vec<Tool> = all_tools(has_battery).into_iter().filter(|&t| owner(t, on_bar, has_battery) == Some(island)).collect();
+    if island == Island::Memory && !owned.contains(&Tool::TaskManager) {
+        // Memory also offers a direct Task Manager shortcut even when CPU owns the full hardware group.
+        return vec![Tool::TaskManager];
+    }
+    owned
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn minimal_bar_keeps_every_tool_in_start() {
+        for has_battery in [false, true] {
+            let bar = [Island::Apps, Island::Pill];
+            let (kept, moved) = start_tools(&bar, has_battery);
+            assert!(!moved);
+            assert_eq!(kept, all_tools(has_battery));
+        }
+    }
+
+    #[test]
+    fn full_bar_shortens_start_and_distributes_by_island() {
+        let bar = [Island::Apps, Island::Pill, Island::Cpu, Island::Memory, Island::Disk, Island::Network, Island::Status, Island::ShowDesktop];
+        let (kept, moved) = start_tools(&bar, true);
+        assert!(moved);
+        assert_eq!(kept.len(), 10);
+        assert!(!kept.contains(&Tool::DiskManagement));
+        assert!(!kept.contains(&Tool::NetworkSettings));
+        assert!(!kept.contains(&Tool::DeviceManager));
+        assert!(!kept.contains(&Tool::ShowDesktop));
+        assert_eq!(island_tools(Island::Cpu, &bar, true), vec![Tool::EventViewer, Tool::DeviceManager, Tool::ComputerManagement, Tool::TaskManager]);
+        assert_eq!(island_tools(Island::Memory, &bar, true), vec![Tool::TaskManager]);
+        assert_eq!(island_tools(Island::Disk, &bar, true), vec![Tool::DiskManagement]);
+        assert_eq!(island_tools(Island::Network, &bar, true), vec![Tool::NetworkSettings]);
+        assert_eq!(island_tools(Island::Status, &bar, true), vec![Tool::MobilityCenter, Tool::PowerSettings]);
+        assert_eq!(island_tools(Island::ShowDesktop, &bar, true), vec![Tool::ShowDesktop]);
+    }
+
+    #[test]
+    fn union_of_start_and_islands_never_loses_a_tool() {
+        let bars: &[&[Island]] = &[
+            &[Island::Apps, Island::Pill],
+            &[Island::Apps, Island::Pill, Island::Status],
+            &[Island::Apps, Island::Pill, Island::Memory],
+            &[Island::Apps, Island::Pill, Island::Network],
+            &[Island::Apps, Island::Pill, Island::Disk, Island::ShowDesktop],
+            &[Island::Apps, Island::Pill, Island::Cpu, Island::Memory, Island::Disk, Island::Network, Island::Status, Island::ShowDesktop],
+        ];
+        for bar in bars {
+            for has_battery in [false, true] {
+                let expected: HashSet<Tool> = all_tools(has_battery).into_iter().collect();
+                let mut seen: HashSet<Tool> = start_tools(bar, has_battery).0.into_iter().collect();
+                for &i in *bar {
+                    seen.extend(island_tools(i, bar, has_battery));
+                }
+                assert_eq!(seen, expected, "bar={bar:?} has_battery={has_battery}");
+            }
+        }
+    }
+}

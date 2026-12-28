@@ -64,8 +64,9 @@ pub enum Menu {
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
-    Bar,
+    Bar(Option<smooth_core::config::Island>),
     System,
+    SystemAll,
     Power,
     /// The languages to choose from.
     Language,
