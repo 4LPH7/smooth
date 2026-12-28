@@ -30,6 +30,56 @@ pub fn question(st: &State, id: &str) -> String {
     };
     tr("Uninstall {}?").replace("{}", &name)
 }
+fn tool_group(t: smooth_core::sysmenu::Tool) -> u8 {
+    use smooth_core::sysmenu::Tool::*;
+    match t {
+        TaskManager | WindowsSettings | FileExplorer | Search | Run => 1,
+        Power | ShowDesktop => 2,
+        _ => 0,
+    }
+}
+
+fn tool_item(t: smooth_core::sysmenu::Tool, i: &impl Fn(char, &str, Act) -> Option<Item>, sub: &impl Fn(char, &str, Act) -> Option<Item>) -> Option<Item> {
+    use smooth_core::sysmenu::Tool::*;
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let msc = |name| Act::Url(format!(r"{root}\System32\{name}"));
+    match t {
+        InstalledApps => i(g::GRID, tr("Installed apps"), Act::Url("ms-settings:appsfeatures".into())),
+        MobilityCenter => i(g::BATTERY[8], tr("Mobility Center"), msc("mblctr.exe")),
+        PowerSettings => i(g::BOLT, tr("Power settings"), Act::Url("ms-settings:powersleep".into())),
+        EventViewer => i(g::FILE, tr("Event Viewer"), msc("eventvwr.msc")),
+        System => i(g::INFO, tr("System"), Act::Url("ms-settings:about".into())),
+        DeviceManager => i(g::CPU, tr("Device Manager"), msc("devmgmt.msc")),
+        NetworkSettings => i(g::NETWORK, tr("Network settings"), Act::Url("ms-settings:network".into())),
+        DiskManagement => i(g::DISK, tr("Disk Management"), msc("diskmgmt.msc")),
+        ComputerManagement => i(g::SCREEN, tr("Computer Management"), msc("compmgmt.msc")),
+        ControlPanel => i(g::APPS, tr("Control Panel"), msc("control.exe")),
+        Terminal => i(g::CODE, tr("Terminal"), Act::Terminal(false)),
+        TerminalAdmin => i(g::SHIELD, tr("Terminal (Admin)"), Act::Terminal(true)),
+        TaskManager => i(g::SPEED, tr("Task Manager"), msc("taskmgr.exe")),
+        WindowsSettings => i(g::SETTINGS, tr("Windows settings"), Act::Url("ms-settings:".into())),
+        FileExplorer => i(g::FOLDER, tr("File Explorer"), Act::Url(format!(r"{root}\explorer.exe"))),
+        Search => i(g::SEARCH, tr("Search"), Act::Open(What::Start)),
+        Run => i(g::WINDOW, tr("Run"), Act::RunDialog),
+        Power => sub(g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power))),
+        ShowDesktop => i(g::HIDE, tr("Show desktop"), Act::ShowDesktop),
+    }
+}
+
+fn group_tools(tools: &[smooth_core::sysmenu::Tool], i: &impl Fn(char, &str, Act) -> Option<Item>, sub: &impl Fn(char, &str, Act) -> Option<Item>) -> Vec<Option<Item>> {
+    let mut out = Vec::with_capacity(tools.len() + 2);
+    let mut prev = None;
+    for &t in tools {
+        let g = tool_group(t);
+        if prev.is_some_and(|p| p != g) {
+            out.push(None);
+        }
+        out.push(tool_item(t, i, sub));
+        prev = Some(g);
+    }
+    out
+}
+
 fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
     let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, sub: false });
     let sub = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, sub: true });
@@ -88,53 +138,40 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         Menu::File(path) => {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
         }
-        Menu::Bar => {
+        Menu::Bar(island) => {
             let mut v = vec![];
             if st.update.newer().is_some() {
-                v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
+                v.extend([i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None]);
             }
-            v.extend([
-                i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
-                i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
-                None,
-                i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
-                sub(g::CODE, tr("System tools"), Act::Open(What::Menu(Menu::System))),
-                i(g::HIDE, tr("Show desktop"), Act::ShowDesktop),
-                i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
-                None,
-                i(g::CLOSE, tr("Quit"), Act::Quit),
-            ]);
+            if let Some(isl) = island {
+                let tools = smooth_core::sysmenu::island_tools(*isl, &st.cfg.bar.order, st.battery.is_some());
+                if !tools.is_empty() {
+                    v.extend(tools.into_iter().map(|t| tool_item(t, &i, &sub)));
+                    v.push(None);
+                }
+            }
+            v.extend([i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))), i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))), None]);
+            if matches!(island, None | Some(smooth_core::config::Island::Pill)) {
+                v.push(sub(g::CODE, tr("System tools"), Act::Open(What::Menu(Menu::SystemAll))));
+            }
+            if !matches!(island, Some(smooth_core::config::Island::ShowDesktop)) && !st.cfg.bar.order.contains(&smooth_core::config::Island::ShowDesktop) {
+                v.push(i(g::HIDE, tr("Show desktop"), Act::ShowDesktop));
+            }
+            v.extend([i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer), None, i(g::CLOSE, tr("Quit"), Act::Quit)]);
             v
         }
         Menu::System => {
-            let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-            let tool = |name| Act::Url(format!(r"{root}\System32\{name}"));
-            let mut v = vec![i(g::GRID, tr("Installed apps"), Act::Url("ms-settings:appsfeatures".into()))];
-            if st.battery.is_some() {
-                v.push(i(g::BATTERY[8], tr("Mobility Center"), tool("mblctr.exe")));
+            let (tools, moved) = smooth_core::sysmenu::start_tools(&st.cfg.bar.order, st.battery.is_some());
+            let mut v = group_tools(&tools, &i, &sub);
+            if moved {
+                v.push(None);
+                v.push(sub(g::MORE, tr("System tools"), Act::Open(What::Menu(Menu::SystemAll))));
             }
-            v.extend([
-                i(g::BOLT, tr("Power settings"), Act::Url("ms-settings:powersleep".into())),
-                i(g::FILE, tr("Event Viewer"), tool("eventvwr.msc")),
-                i(g::INFO, tr("System"), Act::Url("ms-settings:about".into())),
-                i(g::CPU, tr("Device Manager"), tool("devmgmt.msc")),
-                i(g::NETWORK, tr("Network settings"), Act::Url("ms-settings:network".into())),
-                i(g::DISK, tr("Disk Management"), tool("diskmgmt.msc")),
-                i(g::SCREEN, tr("Computer Management"), tool("compmgmt.msc")),
-                i(g::APPS, tr("Control Panel"), tool("control.exe")),
-                i(g::CODE, tr("Terminal"), Act::Terminal(false)),
-                i(g::SHIELD, tr("Terminal (Admin)"), Act::Terminal(true)),
-                None,
-                i(g::SPEED, tr("Task Manager"), tool("taskmgr.exe")),
-                i(g::SETTINGS, tr("Windows settings"), Act::Url("ms-settings:".into())),
-                i(g::FOLDER, tr("File Explorer"), Act::Url(format!(r"{root}\explorer.exe"))),
-                i(g::SEARCH, tr("Search"), Act::Open(What::Start)),
-                i(g::WINDOW, tr("Run"), Act::RunDialog),
-                None,
-                sub(g::POWER, tr("Power"), Act::Open(What::Menu(Menu::Power))),
-                i(g::HIDE, tr("Show desktop"), Act::ShowDesktop),
-            ]);
             v
+        }
+        Menu::SystemAll => {
+            let tools = smooth_core::sysmenu::all_tools(st.battery.is_some());
+            group_tools(&tools, &i, &sub)
         }
         Menu::Language => {
             let now = st.cfg.general.language.as_str();
