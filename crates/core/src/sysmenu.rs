@@ -89,15 +89,75 @@ pub fn other_tools(on_bar: &[Island], has_battery: bool) -> Vec<Tool> {
     all_tools(has_battery).into_iter().filter(|&t| owner(t, on_bar, has_battery).is_some()).collect()
 }
 
-/// Subtle right-aligned shortcut hint for well-known Windows shortcuts.
+/// Subtle right-aligned shortcut / access-key hint for `Menu::System` rows.
 pub fn shortcut(tool: Tool) -> Option<&'static str> {
     match tool {
+        Tool::InstalledApps => Some("F"),
+        Tool::MobilityCenter => Some("B"),
+        Tool::PowerSettings => Some("O"),
+        Tool::EventViewer => Some("V"),
+        Tool::System => Some("Y"),
+        Tool::DeviceManager => Some("M"),
+        Tool::NetworkSettings => Some("W"),
+        Tool::DiskManagement => Some("K"),
+        Tool::ComputerManagement => Some("G"),
+        Tool::ControlPanel => Some("C"),
+        Tool::Terminal => Some("I"),
+        Tool::TerminalAdmin => Some("A"),
         Tool::TaskManager => Some("Ctrl+Shift+Esc"),
         Tool::WindowsSettings => Some("Win+I"),
         Tool::FileExplorer => Some("Win+E"),
         Tool::Search => Some("Win+S"),
         Tool::Run => Some("Win+R"),
+        Tool::Power => Some("U"),
         Tool::ShowDesktop => Some("Win+D"),
+    }
+}
+
+/// Windows 11 `Win+X` access key → `Tool` (case-insensitive ASCII letter).
+pub fn tool_for_key(key: char) -> Option<Tool> {
+    match key.to_ascii_uppercase() {
+        'F' => Some(Tool::InstalledApps),
+        'B' => Some(Tool::MobilityCenter),
+        'O' => Some(Tool::PowerSettings),
+        'V' => Some(Tool::EventViewer),
+        'Y' => Some(Tool::System),
+        'M' => Some(Tool::DeviceManager),
+        'W' => Some(Tool::NetworkSettings),
+        'K' => Some(Tool::DiskManagement),
+        'G' => Some(Tool::ComputerManagement),
+        'C' => Some(Tool::ControlPanel),
+        'I' => Some(Tool::Terminal),
+        'A' => Some(Tool::TerminalAdmin),
+        'T' => Some(Tool::TaskManager),
+        'N' => Some(Tool::WindowsSettings),
+        'E' => Some(Tool::FileExplorer),
+        'S' => Some(Tool::Search),
+        'R' => Some(Tool::Run),
+        'U' => Some(Tool::Power),
+        'D' => Some(Tool::ShowDesktop),
+        _ => None,
+    }
+}
+
+/// Power submenu actions matching Windows 11 `Win+X, U, <key>` muscle memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerKey {
+    Lock,
+    Sleep,
+    SignOut,
+    Restart,
+    ShutDown,
+}
+
+/// Windows `Win+X, U, <key>` lookup (`U` = Shut down, `R` = Restart, `S` = Sleep, `I` = Sign out, `L` = Lock).
+pub fn power_for_key(key: char) -> Option<PowerKey> {
+    match key.to_ascii_uppercase() {
+        'L' => Some(PowerKey::Lock),
+        'S' => Some(PowerKey::Sleep),
+        'I' => Some(PowerKey::SignOut),
+        'R' => Some(PowerKey::Restart),
+        'U' => Some(PowerKey::ShutDown),
         _ => None,
     }
 }
@@ -155,6 +215,26 @@ mod tests {
             assert!(start.is_disjoint(&other));
             assert_eq!(&start | &other, all);
         }
+    }
+
+    #[test]
+    fn mnemonics_match_windows_power_user_keys() {
+        // Win+X, U, U => Shut down; U, R => Restart; U, S => Sleep; U, I => Sign out; U, L => Lock.
+        assert_eq!(tool_for_key('u'), Some(Tool::Power));
+        assert_eq!(power_for_key('u'), Some(PowerKey::ShutDown));
+        assert_eq!(power_for_key('R'), Some(PowerKey::Restart));
+        assert_eq!(power_for_key('s'), Some(PowerKey::Sleep));
+        assert_eq!(power_for_key('i'), Some(PowerKey::SignOut));
+        assert_eq!(power_for_key('l'), Some(PowerKey::Lock));
+        assert_eq!(power_for_key('z'), None);
+        // Core Win+X keys remain unique across every tool.
+        let mut seen = HashSet::new();
+        for ch in 'A'..='Z' {
+            if let Some(t) = tool_for_key(ch) {
+                assert!(seen.insert(t), "duplicate mnemonic for {t:?} at {ch}");
+            }
+        }
+        assert_eq!(seen.len(), all_tools(true).len());
     }
 
     #[test]
