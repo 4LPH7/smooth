@@ -111,6 +111,92 @@ impl ScreenTime {
         v.truncate(n);
         v
     }
+    /// Unique app ids ordered from most recent day (then most used that day).
+    pub fn recent_ids(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for day in self.days.values().rev() {
+            let mut entries: Vec<_> = day.iter().collect();
+            entries.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+            for (id, _) in entries {
+                if !id.is_empty() && seen.insert(id.clone()) {
+                    out.push(id.clone());
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Recently launched or focused apps for Start, plus permanently hidden ones.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecentApps {
+    /// Most recently used app ids, newest first.
+    pub items: Vec<String>,
+    /// App ids permanently excluded from Recent apps.
+    pub hidden: Vec<String>,
+}
+
+impl RecentApps {
+    pub const MAX: usize = 24;
+
+    pub fn is_hidden(&self, id: &str) -> bool {
+        self.hidden.iter().any(|x| x == id)
+    }
+    /// Move `id` to the front unless it is empty, permanently hidden, or already first.
+    pub fn record(&mut self, id: &str) -> bool {
+        if id.is_empty() || self.is_hidden(id) || self.items.first().is_some_and(|x| x == id) {
+            return false;
+        }
+        self.items.retain(|x| x != id);
+        self.items.insert(0, id.to_owned());
+        self.items.truncate(Self::MAX);
+        true
+    }
+    /// Remove `id` once (`permanent = false`) or exclude it permanently (`permanent = true`).
+    pub fn remove(&mut self, id: &str, permanent: bool) -> bool {
+        let before = self.items.len();
+        self.items.retain(|x| x != id);
+        let mut changed = self.items.len() != before;
+        if permanent && !id.is_empty() && !self.is_hidden(id) {
+            self.hidden.push(id.to_owned());
+            changed = true;
+        }
+        changed
+    }
+    /// Undo a permanent removal so the app can appear in Recent apps again.
+    pub fn restore(&mut self, id: &str) -> bool {
+        let before = self.hidden.len();
+        self.hidden.retain(|x| x != id);
+        self.hidden.len() != before
+    }
+    /// Drop an uninstalled app from both history and exclusions.
+    pub fn forget(&mut self, id: &str) -> bool {
+        let b1 = self.items.len();
+        let b2 = self.hidden.len();
+        self.items.retain(|x| x != id);
+        self.hidden.retain(|x| x != id);
+        self.items.len() != b1 || self.hidden.len() != b2
+    }
+    /// Seed initial entries (e.g. from screen time) without exceeding `MAX` or re-adding hidden apps.
+    pub fn seed(&mut self, ids: impl IntoIterator<Item = String>) -> bool {
+        let mut changed = false;
+        for id in ids {
+            if self.items.len() >= Self::MAX {
+                break;
+            }
+            if id.is_empty() || self.is_hidden(&id) || self.items.iter().any(|x| x == &id) {
+                continue;
+            }
+            self.items.push(id);
+            changed = true;
+        }
+        changed
+    }
+    pub fn shown(&self, mut has: impl FnMut(&str) -> bool) -> Vec<&str> {
+        self.items.iter().map(String::as_str).filter(|id| !self.is_hidden(id) && has(id)).collect()
+    }
 }
 
 /// Smooth is removed and the settings stay: what nobody would miss goes, copies of what is elsewhere and notes of the program to itself.
@@ -181,5 +267,51 @@ mod tests {
         s.add(d, "Edge", 60);
         assert_eq!((s.total(d), s.top(d, 1)), (210, vec![("Edge".into(), 120)]));
         assert_eq!(s.days.len(), 1);
+    }
+    #[test]
+    fn recent_apps_tracks_removes_and_blocks() {
+        let mut r = RecentApps::default();
+        assert!(r.record("a"));
+        assert!(!r.record("a"), "already first");
+        assert!(!r.record(""));
+        assert!(r.record("b"));
+        assert!(r.record("a"));
+        assert_eq!(r.items, ["a", "b"]);
+        // Single removal clears it now, allows it back later.
+        assert!(r.remove("a", false));
+        assert!(!r.remove("a", false));
+        assert_eq!(r.items, ["b"]);
+        assert!(r.record("a"));
+        assert_eq!(r.items, ["a", "b"]);
+        // Permanent removal blocks future records until restored.
+        assert!(r.remove("a", true));
+        assert!(!r.remove("a", true));
+        assert_eq!((r.items.as_slice(), r.hidden.as_slice()), (&["b".to_string()][..], &["a".to_string()][..]));
+        assert!(!r.record("a"));
+        assert!(r.restore("a"));
+        assert!(!r.restore("a"));
+        assert!(r.record("a"));
+        assert!(r.forget("b"));
+        assert_eq!(r.items, ["a"]);
+        assert_eq!(r.shown(|id| id == "a"), ["a"]);
+        // Cap enforces MAX and seed skips duplicates and hidden items.
+        assert!(r.remove("blocked", true));
+        assert!(r.seed(["a".to_string(), "blocked".to_string(), "c".to_string()]));
+        assert_eq!(r.items, ["a", "c"]);
+        for i in 0..30 {
+            r.record(&format!("app-{i}"));
+        }
+        assert_eq!(r.items.len(), RecentApps::MAX);
+        assert_eq!(r.items[0], "app-29");
+    }
+    #[test]
+    fn screen_time_recent_ids_prefers_newest_day_then_usage() {
+        let mut s = ScreenTime::default();
+        let d = Date::new(2026, 12, 24);
+        s.add(d.add(-1), "Old", 500);
+        s.add(d.add(-1), "Shared", 900);
+        s.add(d, "Low", 60);
+        s.add(d, "Shared", 120);
+        assert_eq!(s.recent_ids(), ["Shared", "Low", "Old"]);
     }
 }

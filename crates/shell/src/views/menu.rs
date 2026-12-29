@@ -152,12 +152,17 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
-        Menu::StartApp(id) => {
+        Menu::StartApp(id) | Menu::RecentApp(id) => {
             let [run, pins, gone] = search::with_app(st, id);
             let mut v = vec![i(g::WINDOW, tr("Open"), Act::Launch(id.clone()))];
             v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             v.push(None);
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
+            if matches!(m, Menu::RecentApp(_)) {
+                v.push(None);
+                v.push(i(g::CLOSE, tr("Remove from recent"), Act::RecentRemove(id.clone(), false)));
+                v.push(i(g::HIDE, tr("Remove permanently"), Act::RecentRemove(id.clone(), true)));
+            }
             if !gone.is_empty() {
                 v.push(None);
                 v.extend(gone.into_iter().map(|(glyph, label, act)| bad(glyph, label, act)));

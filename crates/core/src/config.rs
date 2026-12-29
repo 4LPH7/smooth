@@ -207,7 +207,6 @@ pub struct Bar {
     pub pins: Option<Vec<String>>,
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
-    pub start_pins: Option<Vec<String>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
 }
@@ -255,8 +254,9 @@ pub struct WeatherCfg {
 pub struct SearchCfg {
     pub engine: Engine,
     pub files: bool,
+    pub recent_apps: bool,
     pub recent: bool,
-    /// Every app below the pins in Start; without it the search still finds them.
+    /// Every app below recent items in Start; without it the search still finds them.
     pub all_apps: bool,
     /// How All apps are arranged in Start: alphabetical 2-column list or classic tile grid.
     pub all_apps_layout: crate::applist::AppsLayout,
@@ -364,7 +364,6 @@ impl Default for Bar {
             pins: None,
             hidden_apps: vec![],
             icons: BTreeMap::new(),
-            start_pins: None,
             tray_pins: vec![],
         }
     }
@@ -381,7 +380,7 @@ impl Default for WeatherCfg {
 }
 impl Default for SearchCfg {
     fn default() -> Self {
-        Self { engine: Engine::Google, files: true, recent: true, all_apps: true, all_apps_layout: crate::applist::AppsLayout::List, phone_link: true }
+        Self { engine: Engine::Google, files: true, recent_apps: true, recent: true, all_apps: true, all_apps_layout: crate::applist::AppsLayout::List, phone_link: true }
     }
 }
 impl Default for Alerts {

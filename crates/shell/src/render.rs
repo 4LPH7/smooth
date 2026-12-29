@@ -237,6 +237,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-status" => What::Menu(Menu::Bar(Some(Island::Status))),
         "menu-disk" => What::Menu(Menu::Bar(Some(Island::Disk))),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
+        "menu-recent" => What::Menu(Menu::RecentApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
         "tip" => What::Tip("Visual Studio Code".into()),
@@ -707,6 +708,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             st.screen.add(day.add(-d), a, 900 * (5 - i as i64) + d * 700);
         }
     }
+    st.recent_apps.seed(st.screen.recent_ids());
     st.recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
     st.wallpapers = os::wallpaper::choices(12);
     st.towns = vec![];
