@@ -79,13 +79,19 @@ impl App {
                 v.retain(|p| *p != id);
                 self.set(|c| c.bar.pins = Some(v));
             }
-            Act::StartPin(id, on) => {
-                let mut v = crate::views::start::pinned(&self.st);
-                v.retain(|p| *p != id);
-                if on {
-                    v.push(id);
+            Act::RecentRemove(id, permanent) => {
+                if self.st.recent_apps.remove(&id, permanent) {
+                    self.unsaved.recent = true;
+                    self.after(Tick::Save, 500);
+                    self.dirty |= topic::SEARCH | topic::VIEW;
                 }
-                self.set(|c| c.bar.start_pins = Some(v));
+            }
+            Act::RecentRestore(id) => {
+                if self.st.recent_apps.restore(&id) {
+                    self.unsaved.recent = true;
+                    self.after(Tick::Save, 500);
+                    self.dirty |= topic::SEARCH | topic::VIEW;
+                }
             }
             Act::Uninstall(id) => {
                 self.expect();
@@ -483,6 +489,7 @@ impl App {
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();
         self.close(false);
+        self.note_recent(&id);
         self.starts(&id);
         util::thread("launch", move || {
             apps::launch(&id, admin);

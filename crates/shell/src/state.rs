@@ -61,6 +61,7 @@ pub enum Quick {
 pub enum Menu {
     App(String),
     StartApp(String),
+    RecentApp(String),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
@@ -162,7 +163,8 @@ pub enum Act {
     NewWindow(String),
     Pin(String),
     Unpin(String),
-    StartPin(String, bool),
+    RecentRemove(String, bool),
+    RecentRestore(String),
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
@@ -416,6 +418,7 @@ pub struct State {
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
     pub recent_more: bool,
+    pub recent_apps: smooth_core::store::RecentApps,
     pub phone: Option<smooth_core::phone::PhoneState>,
     pub phone_wall: Option<(Rc<Bitmap>, Option<smooth_core::color::Color>)>,
     pub phone_icons: Vec<Option<Rc<Bitmap>>>,
@@ -506,6 +509,7 @@ impl State {
             wallpapers: vec![],
             recent: vec![],
             recent_more: false,
+            recent_apps: Default::default(),
             phone: None,
             phone_wall: None,
             phone_icons: vec![],

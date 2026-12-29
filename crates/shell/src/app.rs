@@ -107,6 +107,7 @@ pub struct Unsaved {
     pub own: bool,
     pub stash: bool,
     pub screen: bool,
+    pub recent: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -260,6 +261,12 @@ impl App {
         st.own = store::load(&file("events.json"));
         st.stash = store::load(&file("stash.json"));
         st.screen = store::load(&file("screen.json"));
+        let recent_path = file("recent.json");
+        if recent_path.exists() {
+            st.recent_apps = store::load(&recent_path);
+        } else {
+            st.recent_apps.seed(st.screen.recent_ids());
+        }
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
@@ -899,6 +906,14 @@ impl App {
             self.after(Tick::Hop, time.as_millis() as u64 + 40);
         }
     }
+    /// Record an installed app as recently used unless it is permanently hidden.
+    pub fn note_recent(&mut self, id: &str) {
+        if self.st.app(id).is_some() && self.st.recent_apps.record(id) {
+            self.unsaved.recent = true;
+            self.after(Tick::Save, 5_000);
+            self.dirty |= topic::SEARCH;
+        }
+    }
     /// Another window came to the front.
     fn activated(&mut self) {
         let h = wins::root_owner(wins::foreground());
@@ -911,7 +926,11 @@ impl App {
             self.st.attention.remove(&h);
             self.dirty |= topic::APPS;
         }
-        self.used.0 = self.st.owner.get(&h).cloned().unwrap_or_default();
+        let id = self.st.owner.get(&h).cloned().unwrap_or_default();
+        if self.used.0 != id {
+            self.used.0 = id.clone();
+            self.note_recent(&id);
+        }
     }
 
     pub fn message(&mut self, m: Msg) {
@@ -1052,15 +1071,15 @@ impl App {
             Msg::Uninstalled(id, name, Ok(())) => {
                 st.apps.retain(|a| a.id != id);
                 st.icons.borrow_mut().remove(&id);
-                let start = st.cfg.bar.start_pins.clone().filter(|v| v.contains(&id));
+                let forgot = st.recent_apps.forget(&id);
                 let bar = Some(st.pins().to_vec()).filter(|v| v.contains(&id));
-                if start.is_some() || bar.is_some() {
-                    let without = |v: Vec<String>| v.into_iter().filter(|p| *p != id).collect::<Vec<_>>();
-                    let (start, bar) = (start.map(without), bar.map(without));
-                    self.set(|c| {
-                        c.bar.start_pins = start.or(c.bar.start_pins.take());
-                        c.bar.pins = bar.or(c.bar.pins.take());
-                    });
+                if forgot {
+                    self.unsaved.recent = true;
+                    self.after(Tick::Save, 500);
+                }
+                if let Some(bar) = bar {
+                    let bar = bar.into_iter().filter(|p| *p != id).collect();
+                    self.set(|c| c.bar.pins = Some(bar));
                 }
                 self.windows();
                 self.refresh_search();
@@ -1401,9 +1420,9 @@ impl App {
         let st = &mut self.st;
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
         let mend = |v: &[String]| smooth_core::tasks::mend(v, &st.shortcuts, &apps);
-        let (bar, start) = (st.cfg.bar.pins.as_deref().map(mend), st.cfg.bar.start_pins.as_deref().map(mend));
+        let bar = st.cfg.bar.pins.as_deref().map(mend);
         st.taskbar_pins = mend(&st.taskbar_pins);
-        self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
+        self.set(|c| c.bar.pins = bar);
     }
 
     /// Read the list of windows and match them with apps.
@@ -2194,7 +2213,7 @@ impl App {
         if was.bar.pins != now.bar.pins || was.bar.hidden_apps != now.bar.hidden_apps {
             self.windows();
         }
-        if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins {
+        if was.bar.pins != now.bar.pins {
             crate::search::pins_changed(&mut self.st);
         }
         if (was.bar.order != now.bar.order || was.bar.disk != now.bar.disk) && now.bar.order.contains(&Island::Disk) {
@@ -2224,6 +2243,9 @@ impl App {
         }
         if u.screen {
             ok &= store::save(&file("screen.json"), &st.screen).is_ok();
+        }
+        if u.recent {
+            ok &= store::save(&file("recent.json"), &st.recent_apps).is_ok();
         }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.

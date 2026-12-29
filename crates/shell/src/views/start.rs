@@ -12,6 +12,7 @@ const SIDE_W: f32 = 276.0;
 const SIDE_GAP: f32 = 16.0;
 const COLS: usize = 6;
 const TILE: f32 = 80.0;
+const RECENT_APPS: usize = 12;
 const RECENT_ROW: f32 = 44.0;
 const RECENT_CLOSED: usize = 4;
 const RECENT_OPEN: usize = 10;
@@ -25,14 +26,14 @@ const ROW: f32 = 50.0;
 const CARD: f32 = 198.0;
 const LINE: f32 = 34.0;
 
-/// What is pinned in Start: the user's choice, or else the taskbar's pins.
-pub fn pinned(st: &State) -> Vec<String> {
-    match &st.cfg.bar.start_pins {
-        Some(p) => p.clone(),
-        None => st.pins().to_vec(),
+/// Recently used installed apps shown at the top of Start.
+fn recent_apps(st: &State) -> Vec<&str> {
+    if !st.cfg.search.recent_apps {
+        return vec![];
     }
+    st.recent_apps.shown(|id| st.app(id).is_some()).into_iter().take(RECENT_APPS).collect()
 }
-/// The apps listed below the pins.
+/// The apps listed below the recent sections.
 fn listed(st: &State) -> &[smooth_platform::apps::App] {
     if st.cfg.search.all_apps {
         &st.apps
@@ -53,8 +54,11 @@ fn recent(st: &State) -> usize {
     let cap = if st.recent_more { RECENT_OPEN } else { RECENT_CLOSED };
     st.recent.len().min(cap)
 }
-fn pins_height(pins: &[String]) -> f32 {
-    30.0 + pins.len().div_ceil(COLS).max(1) as f32 * TILE
+fn recent_apps_height(st: &State) -> f32 {
+    if !st.cfg.search.recent_apps {
+        return 0.0;
+    }
+    30.0 + recent_apps(st).len().div_ceil(COLS).max(1) as f32 * TILE
 }
 fn recent_height(st: &State) -> f32 {
     let n = recent(st);
@@ -65,8 +69,7 @@ fn recent_height(st: &State) -> f32 {
     }
 }
 fn apps_start_y(st: &State) -> f32 {
-    let pins = pinned(st);
-    pins_height(&pins) + recent_height(st)
+    recent_apps_height(st) + recent_height(st)
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
@@ -75,7 +78,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         let list = st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
         return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
     }
-    let pins = pinned(st).len().div_ceil(COLS).clamp(1, 2) as f32;
+    let rec_apps = if st.cfg.search.recent_apps { 30.0 + recent_apps(st).len().div_ceil(COLS).clamp(1, 2) as f32 * TILE } else { 0.0 };
     let rec = if st.cfg.search.recent { st.recent.len().min(RECENT_CLOSED).div_ceil(2) as f32 } else { 0.0 };
     let apps = if listed(st).is_empty() {
         0.0
@@ -84,7 +87,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     } else {
         34.0 + 2.4 * TILE
     };
-    let list = 30.0 + pins * TILE + if rec > 0.0 { 30.0 + rec * RECENT_ROW } else { 0.0 } + apps;
+    let list = rec_apps + if rec > 0.0 { 30.0 + rec * RECENT_ROW } else { 0.0 } + apps;
     let w = if show_phone(st, ctx) { MAIN_W + SIDE_GAP + SIDE_W } else { MAIN_W };
     let min_h = if show_phone(st, ctx) { 524.0 } else { 0.0 };
     (w, (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).max(min_h).min(ctx.h - 24.0))
@@ -147,13 +150,17 @@ pub fn draw(ui: &mut Ui) {
     }
 }
 
-fn tile(ui: &mut Ui, r: Rect, id: &str) {
+fn tile_menu(ui: &mut Ui, r: Rect, id: &str, menu: Menu) {
     let name = ui.st.app_name(id);
     let q = r.inset(4.0, 3.0);
-    ui.spot(q, &name, 14.0, Act::Launch(id.into())).alt = Act::Open(What::Menu(Menu::StartApp(id.into())));
+    ui.spot(q, &name, 14.0, Act::Launch(id.into())).alt = Act::Open(What::Menu(menu));
     let key = ui.st.cfg.bar.icons.get(id).map_or(id, |s| s.as_str());
     ui.picture(&IconRef::App(key.into()), rect(q.cx() - 18.0, q.y + 9.0, 36.0, 36.0));
     ui.center(&name, rect(q.x + 5.0, q.bottom() - 24.0, q.w - 10.0, 18.0), 11.5, 400, ui.c.text);
+}
+
+fn tile(ui: &mut Ui, r: Rect, id: &str) {
+    tile_menu(ui, r, id, Menu::StartApp(id.into()));
 }
 
 fn list_row(ui: &mut Ui, r: Rect, id: &str) {
@@ -170,14 +177,16 @@ fn list_row(ui: &mut Ui, r: Rect, id: &str) {
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
-    ui.text(tr("Pinned"), a.cut_top(30.0).inset(6.0, 0.0), 13.0, 600, c.dim);
-    let pins = pinned(st);
-    if pins.is_empty() {
-        ui.text(tr("Right-click an app to pin it here"), a.cut_top(TILE).inset(6.0, 0.0), 13.0, 400, c.faint);
-    }
-    for row in pins.chunks(COLS) {
-        for (id, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
-            tile(ui, r, id);
+    if st.cfg.search.recent_apps {
+        ui.text(tr("Recent apps"), a.cut_top(30.0).inset(6.0, 0.0), 13.0, 600, c.dim);
+        let rec_apps = recent_apps(st);
+        if rec_apps.is_empty() {
+            ui.text(tr("Apps you open appear here"), a.cut_top(TILE).inset(6.0, 0.0), 13.0, 400, c.faint);
+        }
+        for row in rec_apps.chunks(COLS) {
+            for (id, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
+                tile_menu(ui, r, id, Menu::RecentApp((*id).into()));
+            }
         }
     }
     let rec_n = recent(st);
@@ -190,7 +199,7 @@ pub fn body(ui: &mut Ui) {
             ui.spot(b, label, 8.0, Act::RecentMore);
             ui.center(label, b, 12.0, 600, c.dim);
         }
-        ui.text(tr("Recent"), head.inset(6.0, 0.0), 13.0, 600, c.dim);
+        ui.text(tr("Recent files"), head.inset(6.0, 0.0), 13.0, 600, c.dim);
         for row in st.recent[..rec_n].chunks(2) {
             for ((name, path), mut r) in row.iter().zip(a.cut_top(RECENT_ROW).columns(2, 6.0)) {
                 r = r.inset(2.0, 2.0);
