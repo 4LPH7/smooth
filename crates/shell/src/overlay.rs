@@ -770,13 +770,23 @@ impl Overlay {
                     // Alt+Tab has waited already, and somebody is waiting for it.
                     let time = if p.what == What::Switcher { motion.popover().mul_f32(0.4) } else { motion.popover() };
                     note(s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time));
+                    if p.what == What::Home {
+                        let _ = s.page.cascade_in(&cx, bottom);
+                        let _ = s.glass.sweep(bottom, true, motion.content_in().mul_f32(2.1));
+                    }
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
                     let s = slot.take().unwrap();
+                    let out = motion.popover().mul_f32(0.8);
                     note(match s.what {
                         What::StartFolder(_) => s.fold(motion, folder_icon),
-                        _ => s.glass.pop_out(motion.popover().mul_f32(0.8)),
+                        What::Home => {
+                            let _ = s.page.leave_cascade(&cx, bottom, out);
+                            let _ = s.glass.sweep(bottom, false, out.mul_f32(1.45));
+                            s.glass.pop_out(out)
+                        }
+                        _ => s.glass.pop_out(out),
                     });
                     self.leaving.push((s, None));
                 }
@@ -1262,6 +1272,20 @@ impl Overlay {
         let Some(s) = self.surface(Slot::Bar(i)).filter(|s| i != Island::Apps && (!up || matches!(s.what, What::Island(_)))) else { return };
         let dy = if st.cfg.bar.edge == Edge::Bottom { -3.0 } else { 3.0 } * self.scale;
         let _ = s.glass.lift(if up && !motion.reduced { dy.round() } else { 0.0 }, motion.follow());
+    }
+    /// Move the cursor-reactive Liquid Glass specular glint across a hovered island or panel.
+    pub fn glint(&self, motion: Motion, slot: Slot, at: Option<(f32, f32)>) {
+        let Some(s) = self.surface(slot) else { return };
+        match at {
+            Some((x, y)) => {
+                let k = self.scale;
+                let radius = s.rect.h.max(120.0) * 0.72 * k;
+                let _ = s.glass.glint_at((x - s.rect.x) * k, (y - s.rect.y) * k, radius, motion.content_in());
+            }
+            None => {
+                let _ = s.glass.glint_off(motion.popover());
+            }
+        }
     }
     /// Would something of this size show here, with the pointer there on the desktop?
     pub fn touches(&self, (w, h): (f32, f32), at: (i32, i32)) -> bool {

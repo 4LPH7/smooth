@@ -724,13 +724,46 @@ fn agent(title: &str, phase: Phase) -> Agent {
 }
 
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
-    let shadow = if st.pal.edge.is_some() { 0.0 } else { st.cfg.look.shadows / 100.0 } * if st.pal.dark { 0.018 } else { 0.007 };
+    let dark = st.pal.dark;
+    let contrast = st.pal.edge.is_some();
+    let shadow_k = if contrast { 0.0 } else { st.cfg.look.shadows / 100.0 };
+    let shadow = shadow_k * if dark { 0.017 } else { 0.006 };
     for i in (1..=14).rev().filter(|_| shadow > 0.0) {
-        let g = i as f32 * 1.6;
+        let g = i as f32 * 1.65;
         p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(shadow));
     }
-    p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
-    p.stroke(r, radius, if st.pal.edge.is_some() { 2.0 } else { 1.0 }, st.pal.rim.0);
+    if shadow_k > 0.0 {
+        p.fill(rect(r.x - 1.5, r.y + 1.5, r.w + 3.0, r.h + 2.5), radius + 1.5, Color::BLACK.alpha(shadow_k * if dark { 0.18 } else { 0.07 }));
+    }
+    let (t0, t1) = if contrast {
+        (st.pal.tint.0, st.pal.tint.1)
+    } else if dark {
+        (st.pal.tint.0.alpha((st.pal.tint.0.a - 0.05).max(0.30)), st.pal.tint.1.alpha((st.pal.tint.1.a - 0.02).clamp(0.34, 0.96)))
+    } else {
+        (st.pal.tint.0.alpha((st.pal.tint.0.a - 0.04).max(0.55)), st.pal.tint.1.alpha((st.pal.tint.1.a - 0.03).clamp(0.60, 0.96)))
+    };
+    p.fill_gradient(r, radius, &[(0.0, t0), (1.0, t1)], false);
+    if !contrast {
+        let dome: &[(f32, Color)] = if dark {
+            &[
+                (0.0, Color::WHITE.alpha(0.095)),
+                (0.14, Color::WHITE.alpha(0.035)),
+                (0.42, Color::WHITE.alpha(0.0)),
+                (0.86, Color::WHITE.alpha(0.0)),
+                (1.0, st.pal.accent.mix(Color::WHITE, 0.55).alpha(0.042)),
+            ]
+        } else {
+            &[(0.0, Color::WHITE.alpha(0.42)), (0.18, Color::WHITE.alpha(0.14)), (0.46, Color::WHITE.alpha(0.0)), (0.88, Color::WHITE.alpha(0.0)), (1.0, Color::WHITE.alpha(0.16))]
+        };
+        p.fill_gradient(r, radius, dome, false);
+        let (cool, warm) = (rgb(0xa8dcff), st.pal.accent.mix(rgb(0xffd0e0), 0.45));
+        p.stroke(r.inset(1.0, 1.0), (radius - 1.0).max(0.0), 0.8, cool.alpha(if dark { 0.065 } else { 0.16 }));
+        let top_glow = rect(r.x + radius * 0.45, r.y + 0.5, (r.w - radius * 0.90).max(0.0), 1.0);
+        let bot_glow = rect(r.x + radius * 0.45, r.bottom() - 1.5, (r.w - radius * 0.90).max(0.0), 1.0);
+        p.fill_gradient(top_glow, 0.0, &[(0.0, Color::WHITE.alpha(0.0)), (0.30, Color::WHITE.alpha(if dark { 0.24 } else { 0.72 })), (1.0, Color::WHITE.alpha(0.0))], true);
+        p.fill_gradient(bot_glow, 0.0, &[(0.0, Color::WHITE.alpha(0.0)), (0.70, warm.alpha(if dark { 0.12 } else { 0.24 })), (1.0, Color::WHITE.alpha(0.0))], true);
+    }
+    p.stroke(r, radius, if contrast { 2.0 } else { 1.0 }, if contrast { st.pal.rim.0 } else { Color::WHITE.alpha(if dark { 0.22 } else { 0.72 }) });
 }
 
 /// One view the way the compositor would show it.

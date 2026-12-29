@@ -132,7 +132,9 @@ fn no_words(ui: &mut Ui, list: Rect) {
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let parts = parts(st, ui.ctx);
+    let total_h = ui.p.area().h;
     let mut a = ui.p.area().inset(PAD, PAD);
+    let mut band_start = 0.0f32;
     let mut head = a.cut_top(50.0);
     a.cut_top(12.0);
     let set = head.cut_right(36.0);
@@ -150,14 +152,23 @@ pub fn draw(ui: &mut Ui) {
     head.cut_right(10.0);
     ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
+    let split = (a.y - 6.0).min(total_h);
+    ui.out.bands.push((band_start, split));
+    band_start = split;
 
     if parts.media {
         media(ui, a.cut_top(116.0));
         a.cut_top(10.0);
+        let split = (a.y - 5.0).min(total_h);
+        ui.out.bands.push((band_start, split));
+        band_start = split;
     }
     if parts.timer {
         timer(ui, a.cut_top(52.0));
         a.cut_top(10.0);
+        let split = (a.y - 5.0).min(total_h);
+        ui.out.bands.push((band_start, split));
+        band_start = split;
     }
     if let (Some(on), Some(height)) = (tab(st), parts.list) {
         if tabs(st).len() > 1 {
@@ -203,9 +214,16 @@ pub fn draw(ui: &mut Ui) {
             let extra = if on == Tab::Stash { 34.0 } else { 0.0 };
             ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
         }
+        ui.out.body_band = Some(ui.out.bands.len());
+        let split = (a.y - 5.0).min(total_h);
+        ui.out.bands.push((band_start, if st.cfg.home.calendar { split } else { total_h }));
+        band_start = split;
     }
     if st.cfg.home.calendar {
         calendar(ui, a, parts.events, None);
+        ui.out.bands.push((band_start, total_h));
+    } else if let Some(last) = ui.out.bands.last_mut() {
+        last.1 = total_h;
     }
 }
 

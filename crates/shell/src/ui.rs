@@ -250,6 +250,10 @@ pub struct Out {
     pub centre: Option<Rect>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
+    /// Optional non-overlapping vertical bands `(y0, y1)` partitioning chrome for cascading reveals.
+    pub bands: Vec<(f32, f32)>,
+    /// Index into `bands` that owns `body`, so scrolled rows cascade together with their card.
+    pub body_band: Option<usize>,
 }
 
 pub struct Ui<'a, 'p> {

@@ -2,10 +2,10 @@
 //!
 //! The shape is five numbers in one property set. Springs run on those numbers inside the
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
-use crate::effect::Effect;
-use crate::gfx::Gfx;
+use crate::effect::{prop_names, Effect};
+use crate::gfx::{Gfx, Layer};
 use smooth_motion::{Animated, Spring};
-use smooth_shapes::color::{Color, Palette};
+use smooth_shapes::color::{rgb, Color, Palette};
 use smooth_shapes::{rect, Rect};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -44,12 +44,15 @@ pub struct GlassStyle {
     shadow_reach: f32,
     /// How far down it falls; less than nothing is up.
     shadow_drop: f32,
+    /// Subtle tileable monochrome micro-frost texture that eliminates 8-bit gradient banding.
+    grain: CompositionSurfaceBrush,
+    _grain_layer: Layer,
 }
 
 impl GlassStyle {
     /// `round`: 1 for a shadow of round corners, 0 for one of square ones.
     pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, (strength, round): (f32, f32), up: bool) -> Result<GlassStyle> {
-        let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale * round).round());
+        let (reach, corner) = ((36.0 * scale).round(), (22.0 * scale * round).round());
         let make = || -> Result<CompositionNineGridBrush> {
             let inset = reach + corner;
             let n = (inset * 2.0) as u32 + 2;
@@ -64,7 +67,15 @@ impl GlassStyle {
         };
         let shadow = if strength > 0.0 { Some(make()?) } else { None };
         let drop = (reach * 0.18).round();
-        Ok(GlassStyle { backdrop, shadow, shadow_reach: reach, shadow_drop: if up { -drop } else { drop } })
+
+        const GRAIN: u32 = 256;
+        let grain_px = grain_pixels(GRAIN);
+        let grain_layer = gfx.layer()?;
+        grain_layer.paint(GRAIN as f32, GRAIN as f32, 1.0, |p| p.raw(GRAIN, GRAIN, &grain_px))?;
+        let grain = grain_layer.brush().clone();
+        grain.SetStretch(CompositionStretch::UniformToFill)?;
+
+        Ok(GlassStyle { backdrop, shadow, shadow_reach: reach, shadow_drop: if up { -drop } else { drop }, grain, _grain_layer: grain_layer })
     }
 }
 
@@ -77,14 +88,104 @@ fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
             let (px, py) = ((x as f32 + 0.5 - half).abs(), (y as f32 + 0.5 - half).abs());
             let (qx, qy) = (px - edge + corner, py - edge + corner);
             let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - corner;
-            // A wide soft fall-off plus a tight contact shadow.
-            let soft = (1.0 - (d / reach + 0.12).clamp(0.0, 1.0)).powi(3) * 0.62;
-            let tight = (1.0 - (d / (reach * 0.22)).clamp(0.0, 1.0)).powi(2) * 0.30;
+            // A wide soft ambient float plus a crisp tight optical contact shadow.
+            let soft = (1.0 - (d / reach + 0.10).clamp(0.0, 1.0)).powi(3) * 0.58;
+            let tight = (1.0 - (d / (reach * 0.20)).clamp(0.0, 1.0)).powi(2) * 0.34;
             let a = ((soft + tight) * strength).clamp(0.0, 1.0);
             out.extend_from_slice(&[0, 0, 0, (a * 255.0).round() as u8]);
         }
     }
     out
+}
+
+/// Deterministic fine monochrome micro-frost noise (premultiplied BGRA) at low alpha so glass
+/// stays silky and free of 8-bit gradient banding without dirtying text.
+fn grain_pixels(n: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity((n * n * 4) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let mut h = x.wrapping_mul(0x9E37_79B9) ^ y.wrapping_mul(0x85EB_CA6B);
+            h ^= h >> 16;
+            h = h.wrapping_mul(0x7FEB_352D);
+            h ^= h >> 15;
+            let lum = if (h & 1) == 0 { 255u8 } else { 0u8 };
+            let a = ((h >> 8) & 0x07) as u8;
+            let pm = ((lum as u16 * a as u16) / 255) as u8;
+            out.extend_from_slice(&[pm, pm, pm, a]);
+        }
+    }
+    out
+}
+
+/// Build an animatable `GaussianBlur` brush sampling in-window content behind a visual.
+/// Returns `(brush, supports_animatable_blur)`.
+pub fn make_backdrop_blur(c: &Compositor, sigma: f32) -> Result<(CompositionEffectBrush, bool)> {
+    let src = CompositionEffectSourceParameter::Create(h!("below"))?;
+    let fx = Effect::blur_named("Blur", src.cast::<IGraphicsEffectSource>()?, sigma);
+    let props = prop_names(&["Blur.BlurAmount"]);
+    let (brush, anim) = match c.CreateEffectFactoryWithProperties(&fx, &props).and_then(|f| f.CreateBrush()) {
+        Ok(b) => (b, true),
+        Err(_) => {
+            let src2 = CompositionEffectSourceParameter::Create(h!("below"))?;
+            let fx2 = Effect::blur(src2.cast::<IGraphicsEffectSource>()?, sigma);
+            (c.CreateEffectFactory(&fx2)?.CreateBrush()?, false)
+        }
+    };
+    brush.SetSourceParameter(h!("below"), &c.CreateBackdropBrush()?)?;
+    Ok((brush, anim))
+}
+
+/// Build a saturated, subtly contrast- and exposure-lifted host backdrop brush for Liquid Glass.
+fn make_live_backdrop(c: &Compositor, p: &Palette) -> Result<CompositionBrush> {
+    let behind = c.CreateHostBackdropBrush()?;
+    let sat = if p.dark { 1.72 } else { 1.48 };
+    let contrast = if p.dark { 0.09 } else { 0.06 };
+    let exposure = if p.dark { 0.04 } else { 0.05 };
+    let chained = (|| -> Result<CompositionEffectBrush> {
+        let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
+        let s = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, sat);
+        let k = Effect::contrast(s.cast()?, contrast, false);
+        let e = Effect::exposure(k.cast()?, exposure);
+        c.CreateEffectFactory(&e)?.CreateBrush()
+    })();
+    let brush = match chained {
+        Ok(b) => b,
+        Err(_) => {
+            let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
+            let fx = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, if p.dark { 1.55 } else { 1.35 });
+            c.CreateEffectFactory(&fx)?.CreateBrush()?
+        }
+    };
+    brush.SetSourceParameter(h!("behind"), &behind)?;
+    brush.cast()
+}
+
+/// Build the inner frost brush for glass floating over other glass in the same window.
+fn make_frost_brush(c: &Compositor, p: &Palette, sigma: f32) -> Result<CompositionEffectBrush> {
+    let sat = if p.dark { 1.28 } else { 1.18 };
+    let brush = (|| -> Result<CompositionEffectBrush> {
+        let src = CompositionEffectSourceParameter::Create(h!("below"))?;
+        let blurred = Effect::blur(src.cast::<IGraphicsEffectSource>()?, sigma);
+        let fx = Effect::saturation(blurred.cast()?, sat);
+        c.CreateEffectFactory(&fx)?.CreateBrush()
+    })()
+    .or_else(|_| {
+        let src = CompositionEffectSourceParameter::Create(h!("below"))?;
+        c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, sigma))?.CreateBrush()
+    })?;
+    brush.SetSourceParameter(h!("below"), &c.CreateBackdropBrush()?)?;
+    Ok(brush)
+}
+
+/// Active progressive blur veil state parked hidden when idle.
+struct SweepVeil {
+    host: ContainerVisual,
+    soft_brush: CompositionEffectBrush,
+    soft_anim: bool,
+    soft_mask: CompositionLinearGradientBrush,
+    deep_brush: CompositionEffectBrush,
+    deep_anim: bool,
+    deep_mask: CompositionLinearGradientBrush,
 }
 
 /// Where a piece of glass is, in physical pixels of its overlay. `ax`/`ay` say which point of it
@@ -101,12 +202,30 @@ pub struct Glass {
     props: CompositionPropertySet,
     backdrop: SpriteVisual,
     tint: SpriteVisual,
+    /// Curved upper dome sheen and whisper bottom bounce reflection.
+    dome: SpriteVisual,
+    /// Subtle micro-frost grain eliminating gradient banding on live/wallpaper glass.
+    grain: SpriteVisual,
+    /// Dynamic cursor-reactive radial optical glint tracking the hovered pointer.
+    glint: SpriteVisual,
+    glint_brush: CompositionRadialGradientBrush,
+    glint_on: Cell<bool>,
+    /// Continuity angled specular light sweep triggered when Pill morphs to/from Home.
+    sheen: SpriteVisual,
+    sheen_brush: CompositionLinearGradientBrush,
+    sheen_until: Cell<Option<Instant>>,
     /// Hardly a trace of white, and only while the glass is drawn anew.
     veil: SpriteVisual,
     shadow: SpriteVisual,
+    /// Inner 1px inset chromatic dispersion bevel ring kissing the outer rim.
+    bevel: ShapeVisual,
     rim: ShapeVisual,
     /// Clipped to the shape; its origin is the overlay's origin.
     pub content: ContainerVisual,
+    /// Parked progressive-blur dissolve veil above content; active only during transitions.
+    sweep_host: ContainerVisual,
+    sweep_veil: RefCell<Option<SweepVeil>>,
+    sweep_until: Cell<Option<Instant>>,
     /// Not clipped; its origin is the overlay's origin too.
     pub above: ContainerVisual,
     anchor: Cell<(f32, f32)>,
@@ -114,6 +233,7 @@ pub struct Glass {
     visible: Cell<bool>,
     pressed: Cell<bool>,
     bare: Cell<bool>,
+    solid_mode: Cell<bool>,
     lifted: Cell<f32>,
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
@@ -150,17 +270,48 @@ impl Glass {
         let body = c.CreateContainerVisual()?;
         body.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
         body.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
-        let (backdrop, tint, veil) = (c.CreateSpriteVisual()?, c.CreateSpriteVisual()?, c.CreateSpriteVisual()?);
+        let (backdrop, tint, dome, grain, glint, sheen, veil) =
+            (c.CreateSpriteVisual()?, c.CreateSpriteVisual()?, c.CreateSpriteVisual()?, c.CreateSpriteVisual()?, c.CreateSpriteVisual()?, c.CreateSpriteVisual()?, c.CreateSpriteVisual()?);
         veil.SetBrush(&c.CreateColorBrushWithColor(windows::UI::Color { A: 1, R: 255, G: 255, B: 255 })?)?;
         veil.SetOpacity(0.0)?;
-        for v in [&backdrop, &tint, &veil] {
+        for v in [&backdrop, &tint, &dome, &grain, &glint, &sheen, &veil] {
             v.StartAnimation(h!("Offset"), &pos3)?;
             v.StartAnimation(h!("Size"), &size)?;
             body.Children()?.InsertAtTop(v)?;
         }
+        let glint_brush = c.CreateRadialGradientBrush()?;
+        glint_brush.SetMappingMode(CompositionMappingMode::Absolute)?;
+        glint_brush.SetEllipseRadius(Vector2 { X: 140.0, Y: 140.0 })?;
+        glint.SetBrush(&glint_brush)?;
+        glint.SetOpacity(0.0)?;
+
+        let sheen_brush = c.CreateLinearGradientBrush()?;
+        sheen_brush.SetStartPoint(Vector2 { X: 0.15, Y: 1.0 })?;
+        sheen_brush.SetEndPoint(Vector2 { X: 0.85, Y: 0.0 })?;
+        sheen.SetBrush(&sheen_brush)?;
+        sheen.SetOpacity(0.0)?;
+        sheen.SetIsVisible(false)?;
+
         let content = c.CreateContainerVisual()?;
         body.Children()?.InsertAtTop(&content)?;
+
+        let sweep_host = c.CreateContainerVisual()?;
+        sweep_host.StartAnimation(h!("Offset"), &pos3)?;
+        sweep_host.StartAnimation(h!("Size"), &size)?;
+        sweep_host.SetIsVisible(false)?;
+        body.Children()?.InsertAtTop(&sweep_host)?;
+
         let above = c.CreateContainerVisual()?;
+
+        let bevel = c.CreateShapeVisual()?;
+        bevel.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
+        let inner_line = c.CreateRoundedRectangleGeometry()?;
+        inner_line.StartAnimation(h!("Offset"), &expr(h!("Vector2(g.px - g.w * g.ax + 1.0, g.py - g.h * g.ay + 1.0)"))?)?;
+        inner_line.StartAnimation(h!("Size"), &expr(h!("Vector2(Max(g.w - 2, 0), Max(g.h - 2, 0))"))?)?;
+        inner_line.StartAnimation(h!("CornerRadius"), &expr(h!("Vector2(Max(Min(g.r, g.h / 2) - 1.0, 0), Max(Min(g.r, g.h / 2) - 1.0, 0))"))?)?;
+        let inner_shape = c.CreateSpriteShapeWithGeometry(&inner_line)?;
+        inner_shape.SetStrokeThickness(0.9)?;
+        bevel.Shapes()?.Append(&inner_shape)?;
 
         let rim = c.CreateShapeVisual()?;
         rim.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
@@ -175,6 +326,7 @@ impl Glass {
         let kids = root.Children()?;
         kids.InsertAtTop(&shadow)?;
         kids.InsertAtTop(&body)?;
+        kids.InsertAtTop(&bevel)?;
         kids.InsertAtTop(&rim)?;
         kids.InsertAtTop(&above)?;
         root.SetIsVisible(false)?;
@@ -184,16 +336,29 @@ impl Glass {
             props,
             backdrop,
             tint,
+            dome,
+            grain,
+            glint,
+            glint_brush,
+            glint_on: Cell::new(false),
+            sheen,
+            sheen_brush,
+            sheen_until: Cell::new(None),
             veil,
             shadow,
+            bevel,
             rim,
             content,
+            sweep_host,
+            sweep_veil: RefCell::new(None),
+            sweep_until: Cell::new(None),
             above,
             anchor: Cell::new((0.0, 0.0)),
             values: RefCell::new([Animated::new(0.0); 5]),
             visible: Cell::new(false),
             pressed: Cell::new(false),
             bare: Cell::new(false),
+            solid_mode: Cell::new(false),
             lifted: Cell::new(0.0),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
@@ -219,31 +384,23 @@ impl Glass {
 
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
         let c = &self.gfx.compositor;
+        let is_solid = matches!(s.backdrop, Backdrop::Solid) || p.edge.is_some();
+        self.solid_mode.set(is_solid);
         match &s.backdrop {
-            Backdrop::Live => {
-                if let Ok(behind) = c.CreateHostBackdropBrush() {
-                    // Raw blur washes colours out; put some life back.
-                    let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
-                    let fx = Effect::saturation(src.cast::<IGraphicsEffectSource>()?, if p.dark { 1.55 } else { 1.35 });
-                    let brush = c.CreateEffectFactory(&fx)?.CreateBrush()?;
-                    brush.SetSourceParameter(h!("behind"), &behind)?;
-                    self.backdrop.SetBrush(&brush)?;
-                } else {
-                    self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?;
-                }
-            }
+            Backdrop::Live => match make_live_backdrop(c, p) {
+                Ok(b) => self.backdrop.SetBrush(&b)?,
+                Err(_) => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
+            },
             Backdrop::Wallpaper(b) => self.backdrop.SetBrush(b)?,
             Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
         }
         if let Some(f) = &*self.frost.borrow() {
-            let live = matches!(s.backdrop, Backdrop::Live);
-            if live {
-                let src = CompositionEffectSourceParameter::Create(h!("below"))?;
-                let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.shadow_reach * 0.6))?.CreateBrush()?;
-                brush.SetSourceParameter(h!("below"), &c.CreateBackdropBrush()?)?;
+            let frosted = !is_solid;
+            if frosted {
+                let brush = make_frost_brush(c, p, s.shadow_reach * 0.56)?;
                 f.SetBrush(&brush)?;
             }
-            f.SetIsVisible(live)?;
+            f.SetIsVisible(frosted)?;
         }
         // The wallpaper is drawn as if the sprite were the whole screen.
         let expr = |e: &HSTRING| self.expr(e);
@@ -259,18 +416,108 @@ impl Glass {
         let tint = c.CreateLinearGradientBrush()?;
         tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
+        let (t0, t1) = if is_solid {
+            (p.tint.0, p.tint.1)
+        } else if p.dark {
+            (p.tint.0.alpha((p.tint.0.a - 0.05).max(0.30)), p.tint.1.alpha((p.tint.1.a - 0.02).clamp(0.34, 0.96)))
+        } else {
+            (p.tint.0.alpha((p.tint.0.a - 0.04).max(0.55)), p.tint.1.alpha((p.tint.1.a - 0.03).clamp(0.60, 0.96)))
+        };
+        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(t0))?)?;
+        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(t1))?)?;
         self.tint.SetBrush(&tint)?;
 
+        let dome = c.CreateLinearGradientBrush()?;
+        dome.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+        dome.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
+        let dome_stops: &[(f32, Color)] = if is_solid {
+            &[(0.0, Color::WHITE.alpha(0.0)), (1.0, Color::WHITE.alpha(0.0))]
+        } else if p.dark {
+            &[
+                (0.0, Color::WHITE.alpha(0.095)),
+                (0.14, Color::WHITE.alpha(0.035)),
+                (0.42, Color::WHITE.alpha(0.0)),
+                (0.86, Color::WHITE.alpha(0.0)),
+                (1.0, p.accent.mix(Color::WHITE, 0.55).alpha(0.042)),
+            ]
+        } else {
+            &[(0.0, Color::WHITE.alpha(0.42)), (0.18, Color::WHITE.alpha(0.14)), (0.46, Color::WHITE.alpha(0.0)), (0.88, Color::WHITE.alpha(0.0)), (1.0, Color::WHITE.alpha(0.16))]
+        };
+        for (at, col) in dome_stops {
+            dome.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(*at, ui_color(*col))?)?;
+        }
+        self.dome.SetBrush(&dome)?;
+        self.dome.SetIsVisible(!is_solid)?;
+
+        self.grain.SetBrush(&s.grain)?;
+        self.grain.SetOpacity(if is_solid {
+            0.0
+        } else if p.dark {
+            0.72
+        } else {
+            0.50
+        })?;
+        self.grain.SetIsVisible(!is_solid)?;
+
+        let gstops = self.glint_brush.ColorStops()?;
+        gstops.Clear()?;
+        let peak = if p.dark { 0.11 } else { 0.28 };
+        for (at, k) in [(0.0, 1.0), (0.35, 0.52), (0.72, 0.14), (1.0, 0.0)] {
+            gstops.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(Color::WHITE.alpha(peak * k)))?)?;
+        }
+
+        let sstops = self.sheen_brush.ColorStops()?;
+        sstops.Clear()?;
+        let sheen_a = if p.dark { 0.16 } else { 0.42 };
+        for (at, a) in [(0.0, 0.0), (0.35, 0.0), (0.50, sheen_a), (0.65, 0.0), (1.0, 0.0)] {
+            sstops.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(Color::WHITE.alpha(a)))?)?;
+        }
+
+        let bevel = c.CreateLinearGradientBrush()?;
+        bevel.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+        bevel.SetEndPoint(Vector2 { X: 1.0, Y: 1.0 })?;
+        let (cool, warm) = (rgb(0xa8dcff), p.accent.mix(rgb(0xffd0e0), 0.45));
+        let (ba0, ba1) = if is_solid {
+            (0.0, 0.0)
+        } else if p.dark {
+            (0.09, 0.065)
+        } else {
+            (0.20, 0.14)
+        };
+        bevel.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(cool.alpha(ba0)))?)?;
+        bevel.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.32, ui_color(Color::WHITE.alpha(0.0)))?)?;
+        bevel.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.68, ui_color(Color::WHITE.alpha(0.0)))?)?;
+        bevel.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(warm.alpha(ba1)))?)?;
+        self.bevel.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(&bevel)?;
+        self.bevel.SetIsVisible(!is_solid)?;
+
         let rim = c.CreateLinearGradientBrush()?;
-        rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
-        rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim.0))?)?;
-        rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.1))?)?;
+        if p.edge.is_some() {
+            rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+            rim.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
+            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.rim.0))?)?;
+            rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.rim.1))?)?;
+        } else {
+            rim.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+            rim.SetEndPoint(Vector2 { X: 1.0, Y: 1.0 })?;
+            let rim_stops: &[(f32, f32)] = if is_solid {
+                &[(0.0, p.rim.0.a), (1.0, p.rim.1.a)]
+            } else if p.dark {
+                &[(0.0, 0.40), (0.26, 0.11), (0.72, 0.08), (1.0, 0.24)]
+            } else {
+                &[(0.0, 0.96), (0.28, 0.36), (0.70, 0.28), (1.0, 0.72)]
+            };
+            for (at, a) in rim_stops {
+                rim.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(*at, ui_color(Color::WHITE.alpha(*a)))?)?;
+            }
+        }
         let line = self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?;
         line.SetStrokeBrush(&rim)?;
         line.SetStrokeThickness(if p.edge.is_some() { 2.0 } else { 1.0 })?;
+
+        if let Some(old) = self.sweep_veil.borrow_mut().take() {
+            let _ = self.sweep_host.Children().and_then(|k| k.Remove(&old.host));
+        }
 
         let Some(shadow) = &s.shadow else { return self.shadow.SetBrush(None::<&CompositionBrush>) };
         self.shadow.SetBrush(shadow)?;
@@ -282,7 +529,155 @@ impl Glass {
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {
         let s = Vector2 { X: w, Y: h };
         self.rim.SetSize(s)?;
+        self.bevel.SetSize(s)?;
         self.content.Parent()?.cast::<Visual>()?.SetSize(s)
+    }
+
+    /// Update the dynamic cursor-reactive radial optical glint (`x`/`y` in physical px from top-left).
+    pub fn glint_at(&self, x: f32, y: f32, radius: f32, time: Duration) -> Result<()> {
+        if self.solid_mode.get() || self.bare.get() || time.is_zero() {
+            return Ok(());
+        }
+        let rad = radius.clamp(60.0, 220.0);
+        self.glint_brush.SetEllipseRadius(Vector2 { X: rad, Y: rad * 0.72 })?;
+        self.glint_brush.SetEllipseCenter(Vector2 { X: x, Y: y })?;
+        if !self.glint_on.replace(true) {
+            fade(&self.glint, None, 1.0, time, Duration::ZERO)?;
+        }
+        Ok(())
+    }
+    /// Fade the cursor-reactive radial optical glint away when the pointer leaves.
+    pub fn glint_off(&self, time: Duration) -> Result<()> {
+        if self.glint_on.replace(false) {
+            fade(&self.glint, None, 0.0, time, Duration::ZERO)?;
+        }
+        Ok(())
+    }
+
+    fn ensure_sweep_veil(&self) -> Result<()> {
+        if self.sweep_veil.borrow().is_some() {
+            return Ok(());
+        }
+        let c = &self.gfx.compositor;
+        let host = c.CreateContainerVisual()?;
+        let fill_expr = |e: &HSTRING| -> Result<ExpressionAnimation> {
+            let x = c.CreateExpressionAnimationWithExpression(e)?;
+            x.SetReferenceParameter(h!("g"), &self.props)?;
+            Ok(x)
+        };
+        let make_band = |sigma: f32| -> Result<(CompositionEffectBrush, bool, CompositionLinearGradientBrush)> {
+            let (blur_brush, anim) = make_backdrop_blur(c, sigma)?;
+            let mask = c.CreateLinearGradientBrush()?;
+            mask.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
+            mask.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
+            let mb = c.CreateMaskBrush()?;
+            mb.SetSource(&blur_brush)?;
+            mb.SetMask(&mask)?;
+            let sp = c.CreateSpriteVisual()?;
+            sp.StartAnimation(h!("Size"), &fill_expr(h!("Vector2(g.w, g.h)"))?)?;
+            sp.SetBrush(&mb)?;
+            host.Children()?.InsertAtTop(&sp)?;
+            Ok((blur_brush, anim, mask))
+        };
+        let (soft_brush, soft_anim, soft_mask) = make_band(5.5)?;
+        let (deep_brush, deep_anim, deep_mask) = make_band(14.0)?;
+        self.sweep_host.Children()?.InsertAtTop(&host)?;
+        self.sweep_veil.replace(Some(SweepVeil { host, soft_brush, soft_anim, soft_mask, deep_brush, deep_anim, deep_mask }));
+        Ok(())
+    }
+
+    /// Fire a down-to-top (or top-to-bottom when `!from_bottom`) progressive blur dissolve and
+    /// liquid specular continuity sheen across the glass body. Parks both visuals hidden afterward.
+    pub fn sweep(&self, from_bottom: bool, open: bool, time: Duration) -> Result<()> {
+        if self.solid_mode.get() || self.bare.get() || time.is_zero() {
+            return Ok(());
+        }
+        let c = &self.gfx.compositor;
+        let now = Instant::now();
+        let e = ease(c)?;
+
+        let (sy0, sy1) = if from_bottom { (1.0f32, -1.0f32) } else { (-1.0f32, 1.0f32) };
+        self.sheen.SetIsVisible(true)?;
+        let sheen_time = time.mul_f32(if open { 1.15 } else { 0.85 });
+        let shift = c.CreateVector2KeyFrameAnimation()?;
+        if open {
+            shift.InsertKeyFrame(0.0, Vector2 { X: 0.0, Y: sy0 })?;
+            shift.InsertKeyFrameWithEasingFunction(1.0, Vector2 { X: 0.0, Y: sy1 }, &e)?;
+        } else {
+            shift.InsertKeyFrame(0.0, Vector2 { X: 0.0, Y: sy1 * 0.5 })?;
+            shift.InsertKeyFrameWithEasingFunction(1.0, Vector2 { X: 0.0, Y: sy0 }, &e)?;
+        }
+        shift.SetDuration(span(sheen_time))?;
+        self.sheen_brush.StartAnimation(h!("Offset"), &shift)?;
+        let so = c.CreateScalarKeyFrameAnimation()?;
+        so.InsertKeyFrame(0.0, 0.0)?;
+        so.InsertKeyFrame(0.22, if open { 1.0 } else { 0.65 })?;
+        so.InsertKeyFrameWithEasingFunction(1.0, 0.0, &e)?;
+        so.SetDuration(span(sheen_time))?;
+        self.sheen.StartAnimation(h!("Opacity"), &so)?;
+        self.sheen_until.set(Some(now + sheen_time + Duration::from_millis(24)));
+
+        if self.ensure_sweep_veil().is_ok() {
+            if let Some(v) = &*self.sweep_veil.borrow() {
+                self.sweep_host.SetIsVisible(true)?;
+                let set_grad = |mask: &CompositionLinearGradientBrush, sharp_first: bool| -> Result<()> {
+                    let stops = mask.ColorStops()?;
+                    stops.Clear()?;
+                    if sharp_first {
+                        let (a0, a1, a2) = if from_bottom { (1.0, 0.42, 0.0) } else { (0.0, 0.42, 1.0) };
+                        stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(Color::WHITE.alpha(a0)))?)?;
+                        stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.55, ui_color(Color::WHITE.alpha(a1)))?)?;
+                        stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(Color::WHITE.alpha(a2)))?)?;
+                    } else {
+                        let (a0, a1, a2) = if from_bottom { (1.0, 0.68, 0.0) } else { (0.0, 0.68, 1.0) };
+                        stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(Color::WHITE.alpha(a0)))?)?;
+                        stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.45, ui_color(Color::WHITE.alpha(a1)))?)?;
+                        stops.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(Color::WHITE.alpha(a2)))?)?;
+                    }
+                    Ok(())
+                };
+                set_grad(&v.soft_mask, true)?;
+                set_grad(&v.deep_mask, false)?;
+
+                let anim_blur = |brush: &CompositionEffectBrush, can: bool, from: f32, to: f32| -> Result<()> {
+                    if !can {
+                        return Ok(());
+                    }
+                    let a = c.CreateScalarKeyFrameAnimation()?;
+                    a.InsertKeyFrame(0.0, from)?;
+                    a.InsertKeyFrameWithEasingFunction(1.0, to, &e)?;
+                    a.SetDuration(span(time))?;
+                    brush.Properties()?.StartAnimation(h!("Blur.BlurAmount"), &a)
+                };
+                if open {
+                    anim_blur(&v.soft_brush, v.soft_anim, 6.0, 0.0)?;
+                    anim_blur(&v.deep_brush, v.deep_anim, 14.0, 0.0)?;
+                    fade(&self.sweep_host, Some(0.95), 0.0, time, Duration::ZERO)?;
+                } else {
+                    let anim_bell = |brush: &CompositionEffectBrush, can: bool, peak: f32| -> Result<()> {
+                        if !can {
+                            return Ok(());
+                        }
+                        let a = c.CreateScalarKeyFrameAnimation()?;
+                        a.InsertKeyFrame(0.0, 0.0)?;
+                        a.InsertKeyFrameWithEasingFunction(0.55, peak, &e)?;
+                        a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &e)?;
+                        a.SetDuration(span(time))?;
+                        brush.Properties()?.StartAnimation(h!("Blur.BlurAmount"), &a)
+                    };
+                    anim_bell(&v.soft_brush, v.soft_anim, 5.5)?;
+                    anim_bell(&v.deep_brush, v.deep_anim, 12.0)?;
+                    let vo = c.CreateScalarKeyFrameAnimation()?;
+                    vo.InsertKeyFrame(0.0, 0.0)?;
+                    vo.InsertKeyFrameWithEasingFunction(0.50, 0.85, &e)?;
+                    vo.InsertKeyFrameWithEasingFunction(1.0, 0.0, &e)?;
+                    vo.SetDuration(span(time))?;
+                    self.sweep_host.StartAnimation(h!("Opacity"), &vo)?;
+                }
+                self.sweep_until.set(Some(now + time + Duration::from_millis(24)));
+            }
+        }
+        Ok(())
     }
 
     /// Tie content of size `w`×`h` to the resting point: while the glass grows from its bottom
@@ -382,7 +777,7 @@ impl Glass {
         if self.bare.replace(on) == on {
             return Ok(());
         }
-        let parts: [Visual; 4] = [self.shadow.cast()?, self.backdrop.cast()?, self.tint.cast()?, self.rim.cast()?];
+        let parts: [Visual; 7] = [self.shadow.cast()?, self.backdrop.cast()?, self.tint.cast()?, self.dome.cast()?, self.grain.cast()?, self.bevel.cast()?, self.rim.cast()?];
         parts.iter().try_for_each(|v| fade(v, None, if on { 0.0 } else { 1.0 }, time, Duration::ZERO))
     }
     /// It ends where windows begin, so it throws no shadow on them.
@@ -448,12 +843,20 @@ impl Glass {
     pub fn leaving(&self) -> bool {
         self.fade_until.get().is_some()
     }
-    /// Finish a `pop_out`. Returns when to call again.
+    /// Finish a `pop_out`, and park temporary sweep visuals once settled. Returns when to call again.
     pub fn tick(&self, now: Instant) -> Result<Option<Instant>> {
-        match self.fade_until.get() {
-            Some(t) if now >= t => self.hide().map(|_| None),
-            other => Ok(other),
+        if self.sheen_until.get().is_some_and(|t| now >= t) {
+            self.sheen_until.set(None);
+            self.sheen.SetIsVisible(false)?;
         }
+        if self.sweep_until.get().is_some_and(|t| now >= t) {
+            self.sweep_until.set(None);
+            self.sweep_host.SetIsVisible(false)?;
+        }
+        if self.fade_until.get().is_some_and(|t| now >= t) {
+            self.hide()?;
+        }
+        Ok([self.fade_until.get(), self.sheen_until.get(), self.sweep_until.get()].into_iter().flatten().min())
     }
 }
 
