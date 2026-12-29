@@ -56,10 +56,25 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     (W, y.min(ctx.h - 24.0))
 }
 
+/// Draw a concentric frosted inner card with subtle top-lit sheen and crisp top-lip specular rim.
+fn glass_card(ui: &Ui, r: Rect, radius: f32, rim_dark: f32, rim_light: f32) {
+    let c = ui.c;
+    let top_tint = if c.dark { smooth_core::color::Color::WHITE.alpha(0.085) } else { smooth_core::color::Color::WHITE.alpha(0.62) };
+    let bot_tint = if c.dark { smooth_core::color::Color::WHITE.alpha(0.048) } else { smooth_core::color::Color::WHITE.alpha(0.38) };
+    ui.p.fill_gradient(r, radius, &[(0.0, top_tint), (1.0, bot_tint)], false);
+    ui.p.stroke(r, radius, 0.75, c.rim.alpha(if c.dark { rim_dark } else { rim_light }));
+    let inset = radius.min(r.w * 0.25);
+    let lip = rect(r.x + inset, r.y + 0.75, (r.w - inset * 2.0).max(0.0), 0.75);
+    let peak = if c.dark { 0.20 } else { 0.72 };
+    ui.p.fill_gradient(lip, 0.0, &[(0.0, smooth_core::color::Color::WHITE.alpha(0.0)), (0.5, smooth_core::color::Color::WHITE.alpha(peak)), (1.0, smooth_core::color::Color::WHITE.alpha(0.0))], true);
+}
+
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let h = &st.cfg.home;
+    let total_h = ui.p.area().h;
     let mut a = ui.p.area().inset(PAD, PAD);
+    let mut band_start = 0.0f32;
     let mut head = a.cut_top(46.0);
     a.cut_top(10.0);
     let set = head.cut_right(34.0);
@@ -78,20 +93,28 @@ pub fn draw(ui: &mut Ui) {
     head.cut_right(10.0);
     ui.text(&greeting(st), rect(head.x, head.y + 1.0, head.w, 25.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 26.0, head.w, 17.0), 12.0, 400, c.dim);
+    let split = a.y - 5.0;
+    ui.out.bands.push((band_start, split.min(total_h)));
+    band_start = split;
 
     if h.media && st.track.is_some() {
         media(ui, a.cut_top(118.0));
         a.cut_top(10.0);
+        let split = a.y - 5.0;
+        ui.out.bands.push((band_start, split.min(total_h)));
+        band_start = split;
     }
     if h.timer {
         timer(ui, a.cut_top(46.0));
         a.cut_top(10.0);
+        let split = a.y - 5.0;
+        ui.out.bands.push((band_start, split.min(total_h)));
+        band_start = split;
     }
     if let Some(on) = tab(st) {
         // Unified Control Center-style container for segments and rows.
         let group = a.cut_top(44.0 + LIST + 6.0);
-        ui.p.fill(group, 16.0, c.card);
-        ui.p.stroke(group, 16.0, 0.75, c.rim.alpha(if c.dark { 0.09 } else { 0.35 }));
+        glass_card(ui, group, 16.0, 0.14, 0.50);
         let mut gi = group;
         let seg_row = gi.cut_top(40.0).inset(5.0, 4.0);
         let items: Vec<_> = tabs(st)
@@ -130,9 +153,16 @@ pub fn draw(ui: &mut Ui) {
             let extra = if on == Tab::Todo { 0.0 } else { 34.0 };
             ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
         }
+        ui.out.body_band = Some(ui.out.bands.len());
+        let split = (a.y - 5.0).min(total_h);
+        ui.out.bands.push((band_start, if h.calendar { split } else { total_h }));
+        band_start = split;
     }
     if h.calendar {
         calendar(ui, a);
+        ui.out.bands.push((band_start, total_h));
+    } else if let Some(last) = ui.out.bands.last_mut() {
+        last.1 = total_h;
     }
 }
 
@@ -154,8 +184,16 @@ fn media(ui: &mut Ui, r: Rect) {
     let Some(t) = &st.track else { return };
     let tint = music_color(st);
     let open = player_target(st, &t.app);
-    ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(if c.dark { 0.28 } else { 0.18 })), (1.0, tint.alpha(if c.dark { 0.08 } else { 0.05 }))], true);
-    ui.p.stroke(r, 18.0, 0.75, tint.mix(c.rim, 0.5).alpha(if c.dark { 0.22 } else { 0.42 }));
+    ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(if c.dark { 0.30 } else { 0.22 })), (1.0, tint.alpha(if c.dark { 0.08 } else { 0.06 }))], true);
+    ui.p.stroke(r, 18.0, 0.75, tint.mix(c.rim, 0.55).alpha(if c.dark { 0.28 } else { 0.50 }));
+    let lip = rect(r.x + 18.0, r.y + 0.75, (r.w - 36.0).max(0.0), 0.75);
+    let peak = if c.dark { 0.24 } else { 0.72 };
+    ui.p.fill_gradient(
+        lip,
+        0.0,
+        &[(0.0, smooth_core::color::Color::WHITE.alpha(0.0)), (0.5, tint.mix(smooth_core::color::Color::WHITE, 0.72).alpha(peak)), (1.0, smooth_core::color::Color::WHITE.alpha(0.0))],
+        true,
+    );
     let mut a = r.inset(12.0, 12.0);
     let cover = a.cut_left(94.0);
     match &st.cover {
@@ -239,8 +277,7 @@ pub(super) fn transport_keys(
 
 fn timer(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
-    ui.p.fill(r, 15.0, c.card);
-    ui.p.stroke(r, 15.0, 0.75, c.rim.alpha(if c.dark { 0.09 } else { 0.35 }));
+    glass_card(ui, r, 15.0, 0.14, 0.50);
     let mut a = r.inset(10.0, 7.0);
     if let Some(t) = &st.timer {
         let left = t.left().as_secs_f32();
@@ -431,8 +468,7 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     } else {
         // Unified grouped agenda card with inset hairline dividers.
         let group = a.cut_top(shown as f32 * 38.0);
-        ui.p.fill(group, 14.0, c.card);
-        ui.p.stroke(group, 14.0, 0.75, c.rim.alpha(if c.dark { 0.08 } else { 0.5 }));
+        glass_card(ui, group, 14.0, 0.12, 0.55);
         let mut ga = group;
         for (i, (start, end, title, place, own)) in list.iter().take(4).enumerate() {
             let mut r = ga.cut_top(38.0);

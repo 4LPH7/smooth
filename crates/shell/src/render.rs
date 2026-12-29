@@ -431,12 +431,50 @@ fn agent(title: &str, phase: Phase) -> Agent {
 }
 
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
+    let dark = st.pal.dark;
+    // Dual-stage ambient float + crisp contact shadow.
     for i in (1..=14).rev() {
-        let g = i as f32 * 1.6;
-        p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 }));
+        let g = i as f32 * 1.65;
+        let a = if dark { 0.017 } else { 0.006 };
+        p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(a));
     }
-    p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
-    p.stroke(r, radius, 1.0, st.pal.rim);
+    p.fill(rect(r.x - 1.5, r.y + 1.5, r.w + 3.0, r.h + 2.5), radius + 1.5, Color::BLACK.alpha(if dark { 0.18 } else { 0.07 }));
+
+    // Refined dual-stop Liquid Glass body tint matching `smooth-compose`.
+    let (t0, t1) = if dark {
+        (st.pal.tint.0.alpha((st.pal.tint.0.a - 0.05).max(0.30)), st.pal.tint.1.alpha((st.pal.tint.1.a - 0.02).clamp(0.34, 0.96)))
+    } else {
+        (st.pal.tint.0.alpha((st.pal.tint.0.a - 0.04).max(0.55)), st.pal.tint.1.alpha((st.pal.tint.1.a - 0.03).clamp(0.60, 0.96)))
+    };
+    p.fill_gradient(r, radius, &[(0.0, t0), (1.0, t1)], false);
+
+    // Curved upper meniscus dome gloss + whisper bottom caustic bounce.
+    let dome: &[(f32, Color)] = if dark {
+        &[
+            (0.0, Color::WHITE.alpha(0.095)),
+            (0.14, Color::WHITE.alpha(0.035)),
+            (0.42, Color::WHITE.alpha(0.0)),
+            (0.86, Color::WHITE.alpha(0.0)),
+            (1.0, st.pal.accent.mix(Color::WHITE, 0.55).alpha(0.042)),
+        ]
+    } else {
+        &[(0.0, Color::WHITE.alpha(0.42)), (0.18, Color::WHITE.alpha(0.14)), (0.46, Color::WHITE.alpha(0.0)), (0.88, Color::WHITE.alpha(0.0)), (1.0, Color::WHITE.alpha(0.16))]
+    };
+    p.fill_gradient(r, radius, dome, false);
+
+    // Molten inner chromatic bevel kissing the outer specular rim (no double-line gap).
+    let (cool, warm) = (rgb(0xa8dcff), st.pal.accent.mix(rgb(0xffd0e0), 0.45));
+    let inner = r.inset(1.0, 1.0);
+    let iq = (radius - 1.0).max(0.0);
+    p.stroke(inner, iq, 0.8, cool.alpha(if dark { 0.065 } else { 0.16 }));
+    // Subtle corner-safe meniscus highlights matching the diagonal compositor rim.
+    let top_glow = rect(r.x + radius * 0.45, r.y + 0.5, (r.w - radius * 0.90).max(0.0), 1.0);
+    let bot_glow = rect(r.x + radius * 0.45, r.bottom() - 1.5, (r.w - radius * 0.90).max(0.0), 1.0);
+    p.fill_gradient(top_glow, 0.0, &[(0.0, Color::WHITE.alpha(0.0)), (0.30, Color::WHITE.alpha(if dark { 0.24 } else { 0.72 })), (1.0, Color::WHITE.alpha(0.0))], true);
+    p.fill_gradient(bot_glow, 0.0, &[(0.0, Color::WHITE.alpha(0.0)), (0.70, warm.alpha(if dark { 0.12 } else { 0.24 })), (1.0, Color::WHITE.alpha(0.0))], true);
+
+    // Crisp outer specular rim.
+    p.stroke(r, radius, 1.0, Color::WHITE.alpha(if dark { 0.22 } else { 0.72 }));
 }
 
 /// One view the way the compositor would show it.

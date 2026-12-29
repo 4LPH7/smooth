@@ -248,6 +248,100 @@ pub fn soft_edges(gfx: &Gfx, strip: &Layer, scroller: &Visual, y: f32, view: f32
     strip.visual.SetBrush(&b)
 }
 
+/// Exponential multi-band progressive blur veils for scroll edges, driven purely by compositor
+/// expressions tied to `scroller.Offset.Y`. At scroll top/bottom the respective edge clears to 0.
+pub struct ProgressiveBlur {
+    pub top: ContainerVisual,
+    pub bottom: ContainerVisual,
+}
+
+impl ProgressiveBlur {
+    pub fn new(gfx: &Gfx, scroller: &Visual, (w, view): (f32, f32), total: f32, soft: f32, tint: Color) -> Result<ProgressiveBlur> {
+        let c = &gfx.compositor;
+        let build_edge = |is_top: bool| -> Result<ContainerVisual> {
+            let host = c.CreateContainerVisual()?;
+            let h = soft.min(view * 0.42).max(12.0);
+            host.SetSize(v2(w, h))?;
+            host.SetOffset(v3(0.0, if is_top { 0.0 } else { view - h }))?;
+            host.SetClip(&c.CreateInsetClip()?)?;
+            // Three exponential blur bands (2 -> 5 -> 11 px) avoid flat-mask ghosting.
+            for (frac, sigma) in [(1.0f32, 2.0f32), (0.68, 5.0), (0.36, 11.0)] {
+                let bh = (h * frac).max(4.0);
+                let (blur_brush, _) = crate::glass::make_backdrop_blur(c, sigma)?;
+                let mask = c.CreateLinearGradientBrush()?;
+                mask.SetStartPoint(v2(0.0, 0.0))?;
+                mask.SetEndPoint(v2(0.0, 1.0))?;
+                let (a0, a1, a2) = if is_top { (1.0, 0.45, 0.0) } else { (0.0, 0.45, 1.0) };
+                for (at, a) in [(0.0, a0), (0.5, a1), (1.0, a2)] {
+                    mask.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(Color::WHITE.alpha(a)))?)?;
+                }
+                let mb = c.CreateMaskBrush()?;
+                mb.SetSource(&blur_brush)?;
+                mb.SetMask(&mask)?;
+                let sp = c.CreateSpriteVisual()?;
+                sp.SetSize(v2(w, bh))?;
+                sp.SetOffset(v3(0.0, if is_top { 0.0 } else { h - bh }))?;
+                sp.SetBrush(&mb)?;
+                host.Children()?.InsertAtTop(&sp)?;
+            }
+            // Subtle tinted glass haze harmonizes blurred rows into the chrome.
+            let haze = c.CreateLinearGradientBrush()?;
+            haze.SetStartPoint(v2(0.0, 0.0))?;
+            haze.SetEndPoint(v2(0.0, 1.0))?;
+            let peak = tint.alpha((tint.a * 0.24).clamp(0.04, 0.20));
+            let (h0, h1) = if is_top { (peak, peak.alpha(0.0)) } else { (peak.alpha(0.0), peak) };
+            haze.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(h0))?)?;
+            haze.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(h1))?)?;
+            let hv = c.CreateSpriteVisual()?;
+            hv.SetSize(v2(w, h))?;
+            hv.SetBrush(&haze)?;
+            host.Children()?.InsertAtTop(&hv)?;
+
+            let formula = if is_top { format!("Clamp(-s.Offset.Y / {h}, 0, 1)") } else { format!("Clamp(({total} - {view} + s.Offset.Y) / {h}, 0, 1)") };
+            let op = c.CreateExpressionAnimationWithExpression(&HSTRING::from(formula))?;
+            op.SetReferenceParameter(h!("s"), scroller)?;
+            host.StartAnimation(h!("Opacity"), &op)?;
+            Ok(host)
+        };
+        Ok(ProgressiveBlur { top: build_edge(true)?, bottom: build_edge(false)? })
+    }
+}
+
+/// Short-lived perspective blur veil for incoming tab/list swaps inside a clipped body.
+pub struct BlurVeil {
+    pub visual: SpriteVisual,
+    brush: CompositionEffectBrush,
+    anim: bool,
+}
+
+impl BlurVeil {
+    pub fn new(gfx: &Gfx, (w, h): (f32, f32), sigma: f32) -> Result<BlurVeil> {
+        let c = &gfx.compositor;
+        let (brush, anim) = crate::glass::make_backdrop_blur(c, sigma)?;
+        let visual = c.CreateSpriteVisual()?;
+        visual.SetSize(v2(w, h))?;
+        visual.SetBrush(&brush)?;
+        visual.SetOpacity(0.0)?;
+        Ok(BlurVeil { visual, brush, anim })
+    }
+    /// Focus sharply from `sigma` down to 0 and fade out over `time`.
+    pub fn clear(&self, sigma: f32, time: Duration) -> Result<()> {
+        if time.is_zero() {
+            return Ok(());
+        }
+        let c = self.visual.Compositor()?;
+        let e = crate::glass::ease(&c)?;
+        if self.anim {
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, sigma)?;
+            a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &e)?;
+            a.SetDuration(span(time))?;
+            self.brush.Properties()?.StartAnimation(h!("Blur.BlurAmount"), &a)?;
+        }
+        fade(&self.visual, Some(0.92), 0.0, time, Duration::ZERO)
+    }
+}
+
 /// The blinking line in a text field.
 pub struct Caret {
     pub visual: SpriteVisual,

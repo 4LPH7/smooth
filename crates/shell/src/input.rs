@@ -252,6 +252,9 @@ impl App {
             if let (true, Some((x, _))) = (over_apps, at) {
                 self.screens[n].lens_to(x);
             }
+            if let (Some((_, slot, _)), Some((x, y))) = (hit, at) {
+                self.screens[n].glint(self.motion, slot, Some((x, y)));
+            }
             return hit;
         }
         let was = std::mem::replace(&mut self.hover, hit);
@@ -259,6 +262,7 @@ impl App {
         if let Some((w, slot, _)) = was.filter(|w| hit.is_none_or(|h| (h.0, h.1) != (w.0, w.1))) {
             if let Some(k) = self.index(w) {
                 let _ = self.screens[k].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, None));
+                self.screens[k].glint(self.motion, slot, None);
                 if let Slot::Bar(i) = slot {
                     self.screens[k].lift(&self.st, i, false, self.motion);
                 }
@@ -269,6 +273,9 @@ impl App {
         }
         if let Some((_, slot, place)) = hit {
             let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, place));
+            if let Some((x, y)) = at {
+                self.screens[n].glint(self.motion, slot, Some((x, y)));
+            }
             if let (Slot::Bar(i), true) = (slot, was.is_none_or(|w| (w.0, w.1) != (win, slot))) {
                 self.screens[n].lift(&self.st, i, true, self.motion);
             }
