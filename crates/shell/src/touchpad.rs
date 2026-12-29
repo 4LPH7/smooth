@@ -40,6 +40,10 @@ enum Motion {
 }
 
 impl Motion {
+    // Roughly 6 mm per card on a 127 × 79 mm touchpad.
+    const COLUMN: f32 = 0.050;
+    const ROW: f32 = 0.080;
+
     // Coordinates are fractions of the pad, independent of display DPI.
     fn update(&mut self, fingers: usize, x: f32, y: f32) -> Option<Swipe> {
         if fingers != 3 {
@@ -53,9 +57,9 @@ impl Motion {
             Self::Pending(start_x, start_y) => {
                 let (dx, dy) = (x - start_x, y - start_y);
                 // A vertical start belongs to Task View or Show Desktop.
-                if dy.abs() > 0.065 && dy.abs() > dx.abs() * 1.35 {
+                if dy.abs() > Self::ROW * 0.6 && dy.abs() > dx.abs() * 1.35 {
                     *self = Self::Ignore;
-                } else if dx.abs() >= 0.04 && dx.abs() * 1.35 > dy.abs() {
+                } else if dx.abs() >= Self::COLUMN * 0.6 && dx.abs() * 1.35 > dy.abs() {
                     *self = Self::Tracking(x, y);
                     return Some(Swipe::Start(dx < 0.0));
                 }
@@ -69,8 +73,16 @@ impl Motion {
                     *at += n as f32 * pitch;
                     n
                 };
-                let dx = step(at_x, x, 0.084);
-                let dy = step(at_y, y, 0.135);
+                let dx = step(at_x, x, Self::COLUMN);
+                let dy = step(at_y, y, Self::ROW);
+                // Discard only small cross-axis drift when landing on a card.
+                // Keep deliberate diagonal travel and fast-swipe overshoot.
+                if dx != 0 && dy == 0 && (y - *at_y).abs() < Self::ROW * 0.30 {
+                    *at_y = y;
+                }
+                if dy != 0 && dx == 0 && (x - *at_x).abs() < Self::COLUMN * 0.30 {
+                    *at_x = x;
+                }
                 if dx != 0 || dy != 0 {
                     return Some(Swipe::Step(dx, dy));
                 }
@@ -247,12 +259,28 @@ mod tests {
         let mut m = Motion::default();
         assert_eq!(m.update(3, 0.30, 0.30), None);
         assert_eq!(m.update(3, 0.35, 0.31), Some(Swipe::Start(false)));
-        assert_eq!(m.update(3, 0.52, 0.31), Some(Swipe::Step(2, 0)));
-        assert_eq!(m.update(3, 0.52, 0.58), Some(Swipe::Step(0, 2)));
-        assert_eq!(m.update(3, 0.43, 0.45), Some(Swipe::Step(-1, -1)));
-        assert_eq!(m.update(3, 0.44, 0.44), None);
+        assert_eq!(m.update(3, 0.45, 0.31), Some(Swipe::Step(2, 0)));
+        assert_eq!(m.update(3, 0.45, 0.47), Some(Swipe::Step(0, 2)));
+        assert_eq!(m.update(3, 0.40, 0.39), Some(Swipe::Step(-1, -1)));
+        assert_eq!(m.update(3, 0.41, 0.38), None);
         assert_eq!(m.update(2, 0., 0.), Some(Swipe::Release));
         assert_eq!(m.update(0, 0., 0.), None);
+    }
+    #[test]
+    fn short_swipes_ignore_jitter_and_gradual_sideways_drift() {
+        let mut m = Motion::default();
+        assert_eq!(m.update(3, 0.30, 0.30), None);
+        assert_eq!(m.update(3, 0.32, 0.30), None);
+        assert_eq!(m.update(3, 0.332, 0.30), Some(Swipe::Start(false)));
+        assert_eq!(m.update(3, 0.369, 0.31), Some(Swipe::Step(1, 0)));
+        assert_eq!(m.update(3, 0.365, 0.31), None);
+        for (x, y) in [(0.42, 0.33), (0.47, 0.35), (0.52, 0.37)] {
+            assert_eq!(m.update(3, x, y), Some(Swipe::Step(1, 0)));
+        }
+        assert_eq!(m.update(3, 0.52, 0.43), Some(Swipe::Step(0, 1)));
+        assert_eq!(m.update(3, 0.52, 0.38), Some(Swipe::Step(0, -1)));
+        assert_eq!(m.update(3, 0.48, 0.38), Some(Swipe::Step(-1, 0)));
+        assert_eq!(m.update(0, 0., 0.), Some(Swipe::Release));
     }
     #[test]
     fn a_tap_vertical_gesture_or_fourth_finger_cannot_select_a_window() {
