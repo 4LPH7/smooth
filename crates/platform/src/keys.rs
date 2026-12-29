@@ -28,6 +28,8 @@ pub enum Key {
     Sound,
     /// Alt+Tab pressed; true goes backwards.
     Switch(bool),
+    /// Ctrl+Alt+Tab or a discrete touchpad swipe. Stay open on release.
+    SwitchPinned(bool),
     /// The same with the key above Tab, for the windows of one app.
     SwitchApp(bool),
     /// Alt released: go to the chosen window.
@@ -311,7 +313,9 @@ impl Machine {
                 return out;
             }
             self.alt_kept = true;
-            return Verdict { swallow: true, mask: false, key: down.then_some(Key::Switch(self.shift)) };
+            let ctrl = [VK_CONTROL, VK_LCONTROL, VK_RCONTROL].iter().any(|k| self.down[k.0 as usize]);
+            let key = if ctrl && !on.switching { Key::SwitchPinned(self.shift) } else { Key::Switch(self.shift) };
+            return Verdict { swallow: true, mask: false, key: down.then_some(key) };
         }
         // Not with AltGr, which is Ctrl and Alt together: it types.
         if on.above_tab && self.alt && !self.win && !self.down[VK_LCONTROL.0 as usize] && !self.down[VK_RCONTROL.0 as usize] {
@@ -338,6 +342,12 @@ impl Machine {
         }
         if self.win {
             let ctrl = self.down[VK_LCONTROL.0 as usize] || self.down[VK_RCONTROL.0 as usize];
+            // Windows' touchpad recorder drops Tab. Reserve a pair of shortcuts
+            // for swiping without holding Alt, gated by the same switcher setting.
+            if !self.alt && ctrl && !self.shift && matches!(v, VK_F7 | VK_F8) && on.alt_tab && !on.locked {
+                self.kept = true;
+                return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(Key::SwitchPinned(v == VK_F7)) };
+            }
             if !self.alt && ctrl && !self.shift && vk == 0x56 && on.win {
                 self.kept = true;
                 return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(Key::Sound) };
@@ -554,7 +564,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     let other_mod = h.ctrl || h.alt || h.shift || m.alt || m.shift || m.down[VK_LCONTROL.0 as usize] || m.down[VK_RCONTROL.0 as usize];
                     should_probe_deaf(vk, down, m.win, other_mod, &on, REFUSED.load(Relaxed))
                 });
-                on.locked = (v == VK_TAB && on.alt_tab || on.above_tab) && down && !on.switching && crate::wins::front_is_locked();
+                on.locked = (matches!(v, VK_TAB | VK_F7 | VK_F8) && on.alt_tab || on.above_tab) && down && !on.switching && crate::wins::front_is_locked();
                 // Tried out before it matters: once Windows has seen Win it is too late.
                 on.deaf = probe && !mask_key();
                 let v = STATE.with_borrow_mut(|(m, _)| m.step(vk, down, &on, k.time, injected));
@@ -830,6 +840,29 @@ mod tests {
             (On { win: false, ..ALL }, &[(CTRL, true), (LWIN, true), (V, true), (V, false), (LWIN, false), (CTRL, false)][..]),
         ] {
             assert!(run(&mut Machine::default(), &on, keys).iter().all(|v| *v == Verdict::default()));
+        }
+    }
+    #[test]
+    fn swipes_step_once_and_taps_reach_the_shell() {
+        for (key, ctrl, want) in [(VK_F7, true, Key::SwitchPinned(true)), (VK_F8, true, Key::SwitchPinned(false)), (VK_S, false, Key::Search), (VK_N, false, Key::Notifications)] {
+            let mut m = Machine::default();
+            let chord = [ctrl.then_some(VK_LCONTROL), Some(VK_LWIN), Some(key)].into_iter().flatten();
+            let keys = chord.clone().map(|k| (k, true)).chain(chord.rev().map(|k| (k, false)));
+            let events: Vec<_> = keys.filter_map(|(k, d)| m.step(k.0, d, &ALL, 0, true).key).collect();
+            assert_eq!(events, [want]);
+        }
+        let chord = [(LWIN, true), (VK_LCONTROL.0, true), (VK_F8.0, true), (VK_F8.0, false), (VK_LCONTROL.0, false), (LWIN, false)];
+        for on in [On { alt_tab: false, ..ALL }, On { locked: true, ..ALL }] {
+            assert!(run(&mut Machine::default(), &on, &chord).iter().all(|v| v.key.is_none() && !v.swallow));
+        }
+    }
+    #[test]
+    fn ctrl_alt_tab_survives_modifier_release() {
+        for back in [false, true] {
+            let mut m = Machine::default();
+            let keys = [(VK_LCONTROL.0, true), (ALT, true), (VK_LSHIFT.0, back), (TAB, true), (TAB, false), (ALT, false), (VK_LCONTROL.0, false)];
+            let events: Vec<_> = keys.into_iter().filter_map(|(k, d)| m.step(k, d, &ALL, 0, true).key).collect();
+            assert_eq!(events, [Key::SwitchPinned(back)]);
         }
     }
     #[test]

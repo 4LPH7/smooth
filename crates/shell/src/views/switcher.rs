@@ -65,8 +65,15 @@ pub fn draw(ui: &mut Ui) {
         let (x, y) = cell(i, st.switch.len(), cols);
         let r = rect(left + x * w, a.y + y * h, w, h).inset(4.0, 4.0);
         let on = i == st.selected;
+        // DWM thumbnails sit above composition. Paint selection in the gutter
+        // and header with the title, so it never travels through another preview.
         if on {
-            ui.out.ring = Some((r, 16.0));
+            ui.chosen(r, 16.0, if c.dark { 0.22 } else { 0.14 });
+            if c.edge.is_none() {
+                ui.p.stroke(r.inset(1.25, 1.25), 14.75, 2.5, c.accent);
+            }
+        } else {
+            ui.plate(r, 16.0, c.card);
         }
         let s = ui.spot(r, &win.title, 16.0, Act::Window(*hwnd));
         s.role = Role::Radio(on);
@@ -78,7 +85,11 @@ pub fn draw(ui: &mut Ui) {
         if st.pointed == Some(*hwnd) {
             close = Some((t.cut_right(24.0).center(24.0, 24.0), format!("{} {}", tr("Close"), win.title), *hwnd));
         } else if i < 9 {
-            ui.center(&(i + 1).to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
+            let badge = t.cut_right(24.0).center(19.0, 19.0);
+            if on {
+                ui.p.fill(badge, 9.5, c.accent);
+            }
+            ui.center(&(i + 1).to_string(), badge, 11.0, 600, if on { c.on_accent } else { c.dim });
         }
         ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
         let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
@@ -130,6 +141,17 @@ mod tests {
     fn state() -> State {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         State::new(Default::default(), look)
+    }
+    #[test]
+    fn selection_is_local_to_one_card() {
+        let mut st = state();
+        st.selected = 1;
+        let frame = out(&mut st, &[(1, "", false), (2, "", false)]);
+        assert!(frame.ring.is_none());
+        assert!(matches!(frame.spots[0].role, Role::Radio(false)));
+        assert!(matches!(frame.spots[1].role, Role::Radio(true)));
+        let (card, shot) = (frame.spots[1].r, frame.thumbs[1].1);
+        assert!(shot.x > card.x + 3.0 && shot.right() < card.right() - 3.0 && shot.bottom() < card.bottom() - 3.0);
     }
     #[test]
     fn minimized_windows_have_a_picture_too() {

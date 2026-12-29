@@ -2786,6 +2786,10 @@ impl App {
             win::capture(None);
             self.let_go();
         }
+        // A pinned switcher can be replaced directly by Search or Home.
+        if what != What::Switcher && self.panel() == Some(&What::Switcher) {
+            self.clear_switch();
+        }
         if what != What::Start {
             self.st.start_folder = None;
         }
@@ -2839,7 +2843,10 @@ impl App {
         self.dirty |= topic::VIEW;
         // A game can keep recentering the pointer until it loses foreground focus.
         let switcher = what == What::Switcher;
-        if !self.run.hands_off && (!switcher || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
+        // A one-shot gesture releases its keys immediately. Give the panel
+        // focus so arrows, Enter and Escape still work without the Alt hook.
+        let held = switcher && keys::SWITCHING.load(Relaxed);
+        if !self.run.hands_off && (!held || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
                 if front != h {

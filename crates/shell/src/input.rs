@@ -1476,6 +1476,14 @@ impl App {
     fn key_down(&mut self, k: u16) {
         let k = VIRTUAL_KEY(k);
         self.key_used = false;
+        if self.panel() == Some(&What::Switcher) && !keys::SWITCHING.load(Relaxed) {
+            self.key_used = true;
+            return match k {
+                VK_TAB => self.choose(if win::held(VK_SHIFT) { -1 } else { 1 }),
+                VK_W if win::held(VK_CONTROL) => self.switch_key(VK_DELETE),
+                _ => self.switch_key(k),
+            };
+        }
         if matches!(self.grab, Grab::Start { .. }) {
             self.key_used = true;
             if k == VK_ESCAPE {
@@ -1923,10 +1931,16 @@ impl App {
                 self.volume_shown();
             }
             Key::Lock(num, on) => self.hint(g::KEYBOARD, if num { "Num Lock" } else { "Caps Lock" }, if on { tr("On") } else { tr("Off") }),
-            Key::Switch(back) | Key::SwitchApp(back) => {
+            Key::Switch(back) | Key::SwitchApp(back) | Key::SwitchPinned(back) => {
                 // Not the list that is left while typing: nothing may match that.
                 if self.switch_all.is_empty() {
                     self.begin_switch(back, matches!(k, Key::SwitchApp(_)));
+                    if matches!(k, Key::SwitchPinned(_)) {
+                        self.cancel(Tick::Switcher);
+                        if !self.switch_all.is_empty() {
+                            self.open(What::Switcher, Some(self.switch_on), None);
+                        }
+                    }
                 } else {
                     self.choose(if back { -1 } else { 1 });
                 }
