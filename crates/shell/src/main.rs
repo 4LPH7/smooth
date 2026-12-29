@@ -115,6 +115,7 @@ fn run(trial: bool) {
         panicked()
     }));
     if let Err(e) = app::start(how) {
+        smooth_platform::theme::give_back(PATIENCE);
         taskbar::give_back(PATIENCE);
         install::failed(&e);
         std::process::exit(1);
@@ -127,6 +128,7 @@ fn panicked() -> ! {
     if std::thread::current().name().is_some_and(|n| n != "main") {
         util::end_thread();
     }
+    smooth_platform::theme::give_back(PATIENCE);
     smooth_core::store::finish_writing();
     taskbar::give_back(PATIENCE);
     util::end_process(guard::PANIC)

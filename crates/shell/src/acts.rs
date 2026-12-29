@@ -101,13 +101,20 @@ impl App {
     }
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it.
-        let chosen = at.slot == Slot::Menu;
+        let chosen = matches!(at.slot, Slot::Menu | Slot::SubMenu) && !matches!(a, Act::SubMenu(_));
         if chosen {
             self.close_menu();
         }
         let done = chosen && brings_nothing(&a);
         match a {
             Act::None | Act::Slide(_) => {}
+            Act::SubMenu(m) => {
+                if at.slot == Slot::Menu {
+                    self.open_sub(m, at.monitor, at.from);
+                } else {
+                    self.open_menu(What::Menu(m), at.monitor, at.x, at.y);
+                }
+            }
             Act::Open(What::Menu(m)) => {
                 let mut point = (at.x, at.y);
                 // A menu of the bar has nothing to do with the panel that is open next to it.
@@ -128,7 +135,7 @@ impl App {
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
             Act::Open(w) => {
-                let from = matches!(w, What::Windows(_)).then_some(at.from);
+                let from = (matches!(w, What::Windows(_)) || matches!(at.slot, Slot::Bar(_)) && crate::overlay::panel_owner(&w).is_some()).then_some(at.from);
                 self.open(w, Some(at.monitor), from)
             }
             Act::Toggle(What::Start) if self.st.cfg.search.windows_start => {
@@ -198,6 +205,20 @@ impl App {
                 let mut v = self.st.pins().to_vec();
                 v.retain(|p| *p != id);
                 self.set(|c| c.bar.pins = Some(v));
+            }
+            Act::RecentRemove(id, permanent) => {
+                if self.st.recent_apps.remove(&id, permanent) {
+                    self.unsaved.recent = true;
+                    self.after(Tick::Save, 500);
+                    self.dirty |= topic::SEARCH | topic::VIEW;
+                }
+            }
+            Act::RecentRestore(id) => {
+                if self.st.recent_apps.restore(&id) {
+                    self.unsaved.recent = true;
+                    self.after(Tick::Save, 500);
+                    self.dirty |= topic::SEARCH | topic::VIEW;
+                }
             }
             Act::StartPin(id, on) => {
                 self.arrange(|p| p.set_pin(&id, on));
@@ -659,6 +680,20 @@ impl App {
                     util::run(&own.unwrap_or_else(|| util::system(r"WindowsPowerShell\v1.0\powershell.exe")), "", admin);
                 });
             }
+            Act::ScrollTo(to) => {
+                if let Some(n) = self.screens.iter().position(|s| s.m.id == at.monitor) {
+                    let _ = self.screens[n].with(&self.st, self.motion, at.slot, |cx, s| {
+                        let what = s.what.clone();
+                        s.page.scroll_to(cx, &what, to as f32)
+                    });
+                }
+            }
+            Act::StartLayout(layout) => self.set(move |c| c.search.apps_as = layout),
+            Act::RecentMore => {
+                self.st.recent_more = !self.st.recent_more;
+                self.dirty |= topic::VIEW;
+            }
+
             Act::Url(u) => {
                 self.expect();
                 self.close(false);
@@ -878,6 +913,7 @@ impl App {
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();
         self.close(false);
+        self.note_recent(&id);
         self.starts(&id);
         let profile = self.st.profile(&id).cloned();
         util::thread("launch", move || {

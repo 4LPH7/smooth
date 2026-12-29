@@ -130,11 +130,32 @@ pub fn topics(w: &What) -> u32 {
     }
 }
 
+/// Navigation axis for directional transitions between sibling pages or tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    None,
+    Vertical,
+    Horizontal,
+}
+
+/// Direction the incoming content moves toward during a transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shift {
+    None,
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
 /// What a surface is, in two parts: the panel around the list, and the list in it. The month
 /// in Home is in neither: opening it only makes the panel taller, painted in place.
 pub struct Key {
     shell: String,
     content: String,
+    group: &'static str,
+    axis: Axis,
+    index: i32,
 }
 
 /// How much of a surface a change replaces.
@@ -159,8 +180,24 @@ pub fn change(old: &Key, new: &Key) -> Change {
     }
 }
 
+/// Direction between two keys belonging to the same navigation group.
+pub fn shift(old: &Key, new: &Key) -> Shift {
+    if old.group.is_empty() || old.group != new.group || old.axis != new.axis || old.index == new.index {
+        return Shift::None;
+    }
+    let forward = new.index > old.index;
+    match (old.axis, forward) {
+        (Axis::Vertical, true) => Shift::Up,
+        (Axis::Vertical, false) => Shift::Down,
+        (Axis::Horizontal, true) => Shift::Left,
+        (Axis::Horizontal, false) => Shift::Right,
+        (Axis::None, _) => Shift::None,
+    }
+}
+
 pub fn key(st: &State, w: &What, monitor: isize) -> Key {
     use smooth_core::config::Island as I;
+    use smooth_core::stash::Sort;
     let (shell, content) = match w {
         What::Island(I::Pill) => (
             match st.pill(monitor) {
@@ -196,7 +233,14 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
         What::Tip(_) => ("tip".into(), String::new()),
         w => (format!("{w:?}"), String::new()),
     };
-    Key { shell, content }
+    let (group, axis, index) = match w {
+        What::Home => ("home", Axis::Horizontal, st.tab as i32),
+        What::Clips => ("clips", Axis::Horizontal, Sort::ALL.iter().position(|s| *s == st.sort).unwrap_or(0) as i32),
+        What::Quick(q) => ("quick", Axis::Horizontal, i32::from(*q != Quick::Main)),
+        What::Settings(p) => ("settings", Axis::Vertical, Page::ALL.iter().position(|x| *x == *p).unwrap_or(0) as i32),
+        _ => ("", Axis::None, 0),
+    };
+    Key { shell, content, group, axis, index }
 }
 
 /// Size in units of the interface, before scaling.

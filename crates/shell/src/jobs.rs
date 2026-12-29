@@ -58,6 +58,7 @@ pub enum Msg {
     /// A Bluetooth device has connected or left.
     Device,
     Screens(Vec<os::power::Screen>),
+
     Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
     InUse(os::privacy::InUse),
     /// Windows is in Xbox mode, or no longer.
@@ -103,6 +104,7 @@ pub enum Msg {
     Recent(Vec<(String, String)>),
     /// The last files of the app whose menu was opened.
     Documents(u64, Vec<String>),
+    Phone(Option<PhoneMedia>),
     Files(String, Vec<os::files::Hit>),
     Weather(u64, Option<Weather>),
     Towns(u64, Vec<Town>),
@@ -449,6 +451,27 @@ pub fn files(link: &Link, query: String, everything: bool) {
                 link.send(Msg::Files(query, hits));
             }
         }
+    });
+}
+
+/// Parsed Phone Link companion card with images already decoded off the UI thread.
+pub struct PhoneMedia {
+    pub state: smooth_core::phone::PhoneState,
+    pub wall: Option<os::image::Pixels>,
+    pub tint: Option<smooth_core::color::Color>,
+    pub icons: Vec<Option<os::image::Pixels>>,
+}
+
+pub fn phone(link: &Link) {
+    let link = link.clone();
+    thread("phone", move || {
+        let out = os::phone::read().map(|state| {
+            let wall = state.wallpaper.as_deref().and_then(|b| os::image::decode(b, 256).ok());
+            let tint = wall.as_ref().and_then(|p| smooth_core::color::accent(&p.rgba()));
+            let icons = state.recent.iter().map(|r| r.icon.as_deref().and_then(|b| os::image::decode(b, 96).ok())).collect();
+            PhoneMedia { state, wall, tint, icons }
+        });
+        link.send(Msg::Phone(out));
     });
 }
 

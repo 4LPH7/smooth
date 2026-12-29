@@ -11,9 +11,11 @@ use smooth_core::start::Tile;
 use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
 use smooth_platform::stats::{may_end, Process};
-use smooth_platform::util;
 
+const HINT: f32 = 12.;
 struct Item {
+    hint: Option<&'static str>,
+    sub: bool,
     glyph: char,
     label: String,
     act: Act,
@@ -44,10 +46,94 @@ pub fn ending(st: &State, p: &Process) -> String {
 pub fn program(p: &Process) -> Option<Act> {
     p.exe.contains('\\').then(|| Act::Open(What::Menu(Menu::Program(p.clone()))))
 }
+fn tool_group(t: smooth_core::sysmenu::Tool) -> u8 {
+    use smooth_core::sysmenu::Tool::*;
+    match t {
+        TaskManager | WindowsSettings | FileExplorer | Search | Run => 1,
+        Power | ShowDesktop => 2,
+        _ => 0,
+    }
+}
+
+/// Resolve a `Win+X` tool directly to its `Act` for fast keyboard access (`Win+X, U, U`, `Win+X, T`, etc.).
+pub fn tool_action(t: smooth_core::sysmenu::Tool, st: &State) -> Act {
+    use smooth_core::sysmenu::Tool::*;
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let msc = |name| Act::Url(format!(r"{root}\System32\{name}"));
+    match t {
+        InstalledApps => Act::Url("ms-settings:appsfeatures".into()),
+        MobilityCenter if st.battery.is_some() => msc("mblctr.exe"),
+        MobilityCenter => Act::None,
+        PowerSettings => Act::Url("ms-settings:powersleep".into()),
+        EventViewer => msc("eventvwr.msc"),
+        System => Act::Url("ms-settings:about".into()),
+        DeviceManager => search::tool("Device Manager").map_or_else(|| msc("devmgmt.msc"), |x| x.2),
+        NetworkSettings => Act::Url("ms-settings:network".into()),
+        DiskManagement => msc("diskmgmt.msc"),
+        ComputerManagement => msc("compmgmt.msc"),
+        ControlPanel => msc("control.exe"),
+        Terminal => Act::Terminal(false),
+        TerminalAdmin => Act::Terminal(true),
+        TaskManager => msc("taskmgr.exe"),
+        WindowsSettings => Act::Url("ms-settings:".into()),
+        FileExplorer => Act::Url(format!(r"{root}\explorer.exe")),
+        Search => Act::Open(What::Start),
+        Run => Act::RunDialog,
+        Power => Act::SubMenu(Menu::Power),
+        ShowDesktop => Act::ShowDesktop,
+    }
+}
+
+fn tool_item(t: smooth_core::sysmenu::Tool, i: &impl Fn(char, &str, Act) -> Option<Item>, sub: &impl Fn(char, &str, Act) -> Option<Item>) -> Option<Item> {
+    use smooth_core::sysmenu::Tool::*;
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let msc = |name| Act::Url(format!(r"{root}\System32\{name}"));
+    match t {
+        InstalledApps => i(g::GRID, tr("Installed apps"), Act::Url("ms-settings:appsfeatures".into())),
+        MobilityCenter => i(g::BATTERY[8], tr("Mobility Center"), msc("mblctr.exe")),
+        PowerSettings => i(g::BOLT, tr("Power settings"), Act::Url("ms-settings:powersleep".into())),
+        EventViewer => i(g::FILE, tr("Event Viewer"), msc("eventvwr.msc")),
+        System => i(g::INFO, tr("System"), Act::Url("ms-settings:about".into())),
+        DeviceManager => i(g::CPU, tr("Device Manager"), msc("devmgmt.msc")),
+        NetworkSettings => i(g::NETWORK, tr("Network settings"), Act::Url("ms-settings:network".into())),
+        DiskManagement => i(g::DISK, tr("Disk Management"), msc("diskmgmt.msc")),
+        ComputerManagement => i(g::SCREEN, tr("Computer Management"), msc("compmgmt.msc")),
+        ControlPanel => i(g::APPS, tr("Control Panel"), msc("control.exe")),
+        Terminal => i(g::CODE, tr("Terminal"), Act::Terminal(false)),
+        TerminalAdmin => i(g::SHIELD, tr("Terminal (Admin)"), Act::Terminal(true)),
+        TaskManager => i(g::SPEED, tr("Task Manager"), msc("taskmgr.exe")),
+        WindowsSettings => i(g::SETTINGS, tr("Windows settings"), Act::Url("ms-settings:".into())),
+        FileExplorer => i(g::FOLDER, tr("File Explorer"), Act::Url(format!(r"{root}\explorer.exe"))),
+        Search => i(g::SEARCH, tr("Search"), Act::Open(What::Start)),
+        Run => i(g::WINDOW, tr("Run"), Act::RunDialog),
+        Power => sub(g::POWER, tr("Power"), Act::SubMenu(Menu::Power)),
+        ShowDesktop => i(g::HIDE, tr("Show desktop"), Act::ShowDesktop),
+    }
+    .map(|mut it| {
+        it.hint = smooth_core::sysmenu::shortcut(t);
+        it
+    })
+}
+
+fn group_tools(tools: &[smooth_core::sysmenu::Tool], i: &impl Fn(char, &str, Act) -> Option<Item>, sub: &impl Fn(char, &str, Act) -> Option<Item>) -> Vec<Option<Item>> {
+    let mut out = Vec::with_capacity(tools.len() + 2);
+    let mut prev = None;
+    for &t in tools {
+        let g = tool_group(t);
+        if prev.is_some_and(|p| p != g) {
+            out.push(None);
+        }
+        out.push(tool_item(t, i, sub));
+        prev = Some(g);
+    }
+    out
+}
+
 fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
-    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
-    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
-    let says = |glyph, label| Some(Item { glyph, label, act: Act::None, bad: false });
+    let i = |glyph, label: &str, act| Some(Item { hint: None, sub: false, glyph, label: label.into(), act, bad: false });
+    let sub = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), hint: None, act, bad: false, sub: true });
+    let bad = |glyph, label: &str, act| Some(Item { hint: None, sub: false, glyph, label: label.into(), act, bad: true });
+    let says = |glyph, label| Some(Item { hint: None, sub: false, glyph, label, act: Act::None, bad: false });
     match m {
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
@@ -109,7 +195,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
-        Menu::StartApp(id) => {
+        Menu::StartApp(id) | Menu::RecentApp(id) => {
             let [run, pins, gone] = search::with_app(st, id);
             let mut v = vec![i(g::WINDOW, tr("Open"), Act::Launch(id.clone()))];
             v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
@@ -123,6 +209,9 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 v.push(i(g::ADD, &tr("New folder with {}").replacen("{}", &st.app_name(next), 1), Act::Group(id.clone(), Tile::App(next.into()))));
             }
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
+            if matches!(m, Menu::RecentApp(_)) {
+                v.extend([i(g::CLOSE, tr("Remove from recent"), Act::RecentRemove(id.clone(), false)), i(g::HIDE, tr("Remove permanently"), Act::RecentRemove(id.clone(), true))]);
+            }
             if st.cfg.search.all_apps && !start.contains(id) {
                 let (k, hidden) = (id.clone(), st.cfg.search.hidden.contains(id));
                 let act = Act::Set(std::rc::Rc::new(move |c: &mut Config| if hidden { c.search.hidden.retain(|x| *x != k) } else { c.search.hidden.push(k.clone()) }));
@@ -140,7 +229,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
-            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false };
+            let first = Item { hint: None, sub: false, glyph: QUESTION, label: question(st, id), act: Act::None, bad: false };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::Program(p) => {
@@ -167,11 +256,25 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             v
         }
-        Menu::Bar => {
+        Menu::Bar(island) => {
             let mut v = vec![];
             if st.update.newer().is_some() {
                 v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
             }
+            if let Some(isl) = island {
+                let tools = smooth_core::sysmenu::island_tools(*isl, &st.cfg.bar.order, st.battery.is_some());
+                if !tools.is_empty() {
+                    v.extend(tools.into_iter().map(|t| tool_item(t, &i, &sub)));
+                    v.push(None);
+                }
+            }
+            if matches!(island, None | Some(smooth_core::config::Island::Pill)) {
+                v.push(sub(g::CODE, tr("System tools"), Act::SubMenu(Menu::SystemAll)));
+            }
+            if !matches!(island, Some(smooth_core::config::Island::ShowDesktop)) && !st.cfg.bar.order.contains(&smooth_core::config::Island::ShowDesktop) {
+                v.push(i(g::HIDE, tr("Show desktop"), Act::ShowDesktop));
+            }
+
             if !super::bar::opens_quick(st) {
                 v.extend([i(g::WIFI[4], tr("Quick settings"), Act::Open(What::Quick(Quick::Main))), None]);
             }
@@ -231,22 +334,24 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             Engine::KNOWN.iter().map(|k| line(k.0, k.1)).chain([None, line(Engine::Own, tr("Another one"))]).collect()
         }
         Menu::System => {
-            let tools = ["Installed apps", "Power options", "Event Viewer", "About this PC", "Device Manager", "Network connections", "Disk Management", "Computer Management"];
-            let mut v: Vec<_> = tools.into_iter().filter_map(search::tool).map(|(glyph, label, act)| i(glyph, label, act)).collect();
-            v.extend([
-                i(g::CODE, tr("Terminal"), Act::Terminal(false)),
-                i(g::SHIELD, tr("Terminal (Admin)"), Act::Terminal(true)),
-                None,
-                i(g::SPEED, tr("Task Manager"), Act::Url(util::system("taskmgr.exe"))),
-                i(g::SETTINGS, tr("Windows settings"), Act::Url("ms-settings:".into())),
-                i(g::FOLDER, tr("File Explorer"), Act::Url(util::files())),
-                i(g::SEARCH, tr("Search"), Act::Open(What::Start)),
-                i(g::WINDOW, tr("Run"), Act::RunDialog),
-                None,
-                i(g::POWER, tr("Shut down or sign out"), Act::Open(What::Menu(Menu::Power))),
-                i(g::HIDE, tr("Show desktop"), Act::ShowDesktop),
-            ]);
+            let (tools, moved) = smooth_core::sysmenu::start_tools(&st.cfg.bar.order, st.battery.is_some());
+            let mut v = group_tools(&tools, &i, &sub);
+            if moved {
+                v.push(None);
+                v.push(sub(g::MORE, tr("System tools"), Act::SubMenu(Menu::SystemMore)).map(|mut it| {
+                    it.hint = Some("P");
+                    it
+                }));
+            }
             v
+        }
+        Menu::SystemMore => {
+            let tools = smooth_core::sysmenu::other_tools(&st.cfg.bar.order, st.battery.is_some());
+            group_tools(&tools, &i, &sub)
+        }
+        Menu::SystemAll => {
+            let tools = smooth_core::sysmenu::all_tools(st.battery.is_some());
+            group_tools(&tools, &i, &sub)
         }
         Menu::Screens => {
             let now = st.only().map(|d| &d.key);
@@ -315,16 +420,18 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             super::settings::details().map(line).into()
         }
         Menu::Power => {
-            let mut v = vec![i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)), i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep))];
-            if st.can_hibernate {
-                v.push(i(g::HIBERNATE, tr("Hibernate"), Act::Session(Session::Hibernate)));
-            }
-            v.extend([
-                i(g::SIGN_OUT, tr("Sign out"), Act::Session(Session::SignOut)),
+            let p = |glyph, label: &str, key: &'static str, s| Some(Item { glyph, label: label.into(), hint: Some(key), act: Act::Session(s), bad: false, sub: false });
+            let mut v = vec![
+                p(g::LOCK, tr("Lock"), "L", Session::Lock),
+                p(g::MOON, tr("Sleep"), "S", Session::Sleep),
+                p(g::SIGN_OUT, tr("Sign out"), "I", Session::SignOut),
                 None,
-                i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
-                i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
-            ]);
+                p(g::RESTART, tr("Restart"), "R", Session::Restart),
+                p(g::POWER, tr("Shut down"), "U", Session::ShutDown),
+            ];
+            if st.can_hibernate {
+                v.insert(2, i(g::HIBERNATE, tr("Hibernate"), Act::Session(Session::Hibernate)));
+            }
             v
         }
         Menu::Tray(pid, key) => {
@@ -431,7 +538,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let w = v.iter().flatten().map(|i| match i.glyph {
         QUESTION => sh.measure(&i.label, 13.0, 600, None).0 - 28.0,
         NOTE => sh.measure(&i.label, 12.0, 400, None).0 - 28.0,
-        _ => sh.measure(&i.label, 13.0, 400, None).0,
+        _ => sh.measure(&i.label, 13.0, 400, None).0 + i.hint.map_or(0., |h| sh.measure(h, HINT, 400, None).0 + 12.) + if i.sub { 18. } else { 0. },
     });
     let cols = columns(m);
     let w = w.fold(if cols > 1 { 0.0 } else { 120.0 }, f32::max).min(if matches!(m, Menu::App(_)) { 400.0 } else { 320.0 });
@@ -477,7 +584,15 @@ fn rows(ui: &mut Ui, mut a: Rect, items: Vec<Option<Item>>, row: f32) {
             ui.text(&i.label, r.inset(11.0, 0.0), 13.0, 600, c.text);
             continue;
         }
-        ui.spot(r, &i.label, 11.0, i.act);
+        let active = matches!(&i.act, Act::SubMenu(sub_m) if ui.st.active_sub.as_ref() == Some(sub_m));
+        if active {
+            ui.p.fill(r, 11.0, c.glow);
+            ui.p.fill(rect(r.x + 4.0, r.cy() - 7.0, 2.5, 14.0), 1.25, c.accent);
+        }
+        let spot = ui.spot(r, &i.label, 11.0, i.act);
+        if let Some(h) = i.hint {
+            spot.detail = h.to_owned();
+        }
         let mut q = r.inset(11.0, 0.0);
         let col = if i.bad { c.bad } else { c.text };
         let place = q.cut_left(16.0);
@@ -485,6 +600,16 @@ fn rows(ui: &mut Ui, mut a: Rect, items: Vec<Option<Item>>, row: f32) {
             ui.p.icon(i.glyph, place, 14.0, if i.bad { c.bad } else { c.dim });
         }
         q.cut_left(12.0);
+        let hint = if active { c.text } else { c.dim };
+        if i.sub {
+            ui.p.icon(g::RIGHT, q.cut_right(14.0), 11.0, hint);
+            q.cut_right(4.0);
+        }
+        if let Some(h) = i.hint {
+            let hw = ui.p.measure(h, HINT, 400) + 4.0;
+            ui.right(h, q.cut_right(hw), HINT, 400, hint);
+            q.cut_right(8.0);
+        }
         ui.text(&i.label, q, 13.0, 400, col);
     }
 }

@@ -229,6 +229,29 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "start" => What::Start,
+        "start-grid" => {
+            st.cfg.search.apps_as = smooth_core::config::AppsAs::Grid;
+            What::Start
+        }
+        "start-phone" => {
+            let mut bgra = Vec::with_capacity(72 * 128 * 4);
+            for y in 0..128u32 {
+                for x in 0..72u32 {
+                    let (u, v) = (x as f32 / 71.0, y as f32 / 127.0);
+                    let glow = ((u - 0.62).hypot(v - 0.36) * 2.1).clamp(0.0, 1.0);
+                    let r = (232.0 * (1.0 - glow) + 38.0 * glow - 18.0 * v).clamp(0.0, 255.0) as u8;
+                    let g = (146.0 * (1.0 - glow) + 64.0 * glow + 26.0 * (1.0 - v)).clamp(0.0, 255.0) as u8;
+                    let b = (118.0 * (1.0 - glow) + 92.0 * glow + 12.0 * v).clamp(0.0, 255.0) as u8;
+                    bgra.extend_from_slice(&[b, g, r, 255]);
+                }
+            }
+            let px = Pixels { w: 72, h: 128, bgra };
+            let tint = smooth_core::color::accent(&px.rgba());
+            st.phone_wall = Some((Bitmap::new(px.w, px.h, px.bgra), tint));
+            st.phone = Some(smooth_core::phone::PhoneState::sample());
+            st.phone_installed = true;
+            What::Start
+        }
         "start-small" => {
             st.cfg.search.start_size = StartSize::Small;
             What::Start
@@ -471,13 +494,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         "menu-system" => What::Menu(Menu::System),
         "menu-letters" => What::Menu(Menu::Letters),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
+        "menu-recent-app" => What::Menu(Menu::RecentApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
         "menu-calendar" => What::Menu(Menu::Calendar),
         "menu-calendars" => What::Menu(Menu::SecondCalendar),
         "menu-fonts" => What::Menu(Menu::Fonts),
         "menu-screens" => What::Menu(Menu::Screens),
         "menu-power" => What::Menu(Menu::Power),
-        "menu-bar" => What::Menu(Menu::Bar),
+        "menu-bar" => What::Menu(Menu::Bar(None)),
         "menu-date" => What::Menu(Menu::Date),
         "menu-keyboard" => What::Menu(Menu::Keyboard),
         "menu-drive" => What::Menu(Menu::Drive),
@@ -786,8 +810,30 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
         let g = i as f32 * 1.6;
         p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(shadow));
     }
-    p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
-    p.stroke(r, radius, if st.pal.edge.is_some() { 2.0 } else { 1.0 }, st.pal.rim.0);
+    if st.pal.edge.is_some() {
+        p.fill(r, radius, st.pal.solid);
+        p.stroke(r, radius, 2., st.pal.rim.0);
+        return;
+    }
+    let dark = st.pal.dark;
+    let (t0, t1) = smooth_compose::glass::body_tint(&st.pal);
+    p.fill_gradient(r, radius, &[(0.0, t0), (1.0, t1)], false);
+
+    p.fill_gradient(r, radius, &smooth_compose::glass::reflections(&st.pal), false);
+
+    // Molten inner chromatic bevel kissing the outer specular rim (no double-line gap).
+    let (cool, warm) = (rgb(0xa8dcff), st.pal.accent.mix(rgb(0xffd0e0), 0.45));
+    let inner = r.inset(1.0, 1.0);
+    let iq = (radius - 1.0).max(0.0);
+    p.stroke(inner, iq, 0.8, cool.alpha(if dark { 0.065 } else { 0.16 }));
+    // Subtle corner-safe meniscus highlights matching the diagonal compositor rim.
+    let top_glow = rect(r.x + radius * 0.45, r.y + 0.5, (r.w - radius * 0.90).max(0.0), 1.0);
+    let bot_glow = rect(r.x + radius * 0.45, r.bottom() - 1.5, (r.w - radius * 0.90).max(0.0), 1.0);
+    p.fill_gradient(top_glow, 0.0, &[(0.0, Color::WHITE.alpha(0.0)), (0.30, Color::WHITE.alpha(if dark { 0.24 } else { 0.72 })), (1.0, Color::WHITE.alpha(0.0))], true);
+    p.fill_gradient(bot_glow, 0.0, &[(0.0, Color::WHITE.alpha(0.0)), (0.70, warm.alpha(if dark { 0.12 } else { 0.24 })), (1.0, Color::WHITE.alpha(0.0))], true);
+
+    // Crisp outer specular rim.
+    p.stroke(r, radius, 1.0, Color::WHITE.alpha(if dark { 0.22 } else { 0.72 }));
 }
 
 /// One view the way the compositor would show it.
@@ -1195,6 +1241,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             st.screen.add(day.add(-d), a, 900 * (5 - i as i64) + d * 700);
         }
     }
+    st.recent_apps.seed(st.screen.recent_ids());
     st.recent = vec![("notepad.exe".into(), r"C:\Windows\notepad.exe".into()), ("win.ini".into(), r"C:\Windows\win.ini".into())];
     st.wallpapers = os::wallpaper::choices(12);
     st.towns = vec![];

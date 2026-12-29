@@ -84,9 +84,12 @@ pub enum Menu {
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
-    Bar,
+    Bar(Option<smooth_core::config::Island>),
     /// The tools of Windows, as under Win+X.
     System,
+    RecentApp(String),
+    SystemMore,
+    SystemAll,
     Power,
     /// The languages to choose from.
     Language,
@@ -271,6 +274,8 @@ pub enum Act {
     /// Go to a letter in all apps.
     Letter(char),
     MoveOut(u32, String),
+    RecentRemove(String, bool),
+    RecentRestore(String),
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
@@ -376,7 +381,11 @@ pub enum Act {
     RunDialog,
     /// As administrator?
     Terminal(bool),
+    ScrollTo(i32),
+    StartLayout(smooth_core::config::AppsAs),
+    RecentMore,
     Url(String),
+    SubMenu(Menu),
     Reveal(String),
     /// Take a file off the list of those opened last. The file itself stays.
     Unlist(String),
@@ -740,6 +749,14 @@ pub struct State {
     pub desks: os::desks::Desks,
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
+    pub recent_more: bool,
+    pub recent_apps: smooth_core::store::RecentApps,
+    pub phone: Option<smooth_core::phone::PhoneState>,
+    pub phone_wall: Option<(Rc<Bitmap>, Option<smooth_core::color::Color>)>,
+    pub phone_icons: Vec<Option<Rc<Bitmap>>>,
+    pub phone_installed: bool,
+    /// Submenu currently open alongside a parent menu, so its parent row stays highlighted.
+    pub active_sub: Option<Menu>,
     pub timer: Option<Timer>,
 
     // The interface itself.
@@ -939,6 +956,13 @@ impl State {
             desks: Default::default(),
             wallpapers: vec![],
             recent: vec![],
+            recent_more: false,
+            recent_apps: Default::default(),
+            phone: None,
+            phone_wall: None,
+            phone_icons: vec![],
+            phone_installed: os::phone::installed(),
+            active_sub: None,
             timer: None,
             tab: Tab::Stash,
             day: Date::of(now),
@@ -1310,7 +1334,7 @@ impl State {
     /// What the pill of that screen shows.
     pub fn pill(&self, monitor: isize) -> Pill {
         let now = Instant::now();
-        if self.volume_until.is_some_and(|t| t > now) {
+        if self.volume_until.is_some_and(|t| t > now && self.light.is_none_or(|l| l.1 <= t)) {
             Pill::Volume
         } else if self.light.is_some_and(|l| l.1 > now) {
             Pill::Light
@@ -1876,5 +1900,15 @@ pub mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
+    }
+    #[test]
+    fn volume_and_brightness_pills_show_whichever_was_most_recent() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let now = Instant::now();
+        st.volume_until = Some(now + Duration::from_secs(2));
+        st.light = Some((0.5, now + Duration::from_secs(3)));
+        assert_eq!(st.pill(0), Pill::Light);
+        st.volume_until = Some(now + Duration::from_secs(4));
+        assert_eq!(st.pill(0), Pill::Volume);
     }
 }

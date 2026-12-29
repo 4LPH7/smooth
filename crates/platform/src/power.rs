@@ -182,6 +182,16 @@ fn ac_plugged() -> Option<bool> {
         _ => None,
     }
 }
+use std::sync::atomic::AtomicI32;
+static PANEL_PCT: AtomicI32 = AtomicI32::new(-1);
+pub fn panel_changed_now() -> Option<f32> {
+    let before = PANEL_PCT.load(std::sync::atomic::Ordering::Relaxed);
+    if before < 0 {
+        return None;
+    }
+    let level = read_panel(None)?;
+    ((level * 100.).round() as i32 != before).then_some(level)
+}
 fn panel_level(b: [u8; 3], plugged: Option<bool>) -> f32 {
     let raw = match b[0] {
         1 => b[1],
@@ -198,6 +208,11 @@ fn panel_level(b: [u8; 3], plugged: Option<bool>) -> f32 {
 }
 /// The laptop's own panel.
 fn panel(set: Option<f32>) -> Option<f32> {
+    let v = read_panel(set)?;
+    PANEL_PCT.store((v * 100.).round() as i32, std::sync::atomic::Ordering::Relaxed);
+    Some(v)
+}
+fn read_panel(set: Option<f32>) -> Option<f32> {
     unsafe {
         let h = CreateFileW(w!(r"\\.\LCD"), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, Default::default(), None).ok()?;
         let mut n = 0u32;

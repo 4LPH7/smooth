@@ -373,7 +373,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 push(Ev::Ending);
                 return LRESULT(1);
             }
-            WM_ENDSESSION if w.0 != 0 => smooth_platform::taskbar::give_back(std::time::Duration::from_secs(2)),
+            WM_ENDSESSION if w.0 != 0 => {
+                smooth_platform::taskbar::give_back(std::time::Duration::from_secs(2));
+                smooth_platform::theme::give_back(std::time::Duration::from_secs(2));
+            }
             WM_GETOBJECT => {
                 if let Some(r) = crate::uia::answer(h, w, l) {
                     return r;
@@ -535,6 +538,14 @@ pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
         }
         Ok((id(show), id(input)))
     }
+}
+fn rect_matches(r: RECT, x: i32, y: i32, w: i32, h_px: i32) -> bool {
+    r.left == x && r.top == y && r.right - r.left == w && r.bottom - r.top == h_px
+}
+/// Whether a window's current screen rectangle matches `(x, y, w, h_px)`.
+pub fn matches_rect(h: isize, x: i32, y: i32, w: i32, h_px: i32) -> bool {
+    let mut r = RECT::default();
+    unsafe { GetWindowRect(hwnd(h), &mut r).is_ok() && rect_matches(r, x, y, w, h_px) }
 }
 fn takes_front(h: HWND) -> bool {
     unsafe { GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_NOACTIVATE.0 == 0 }

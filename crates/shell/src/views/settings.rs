@@ -349,6 +349,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
         ],
         Page::Look => &[
             "look.theme",
+            "look.theme_windows",
+            "look.sync_windows_theme",
             "look.glass",
             "look.tint",
             "look.shadows",
@@ -456,6 +458,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "search.start_size",
             "search.pinned",
             "search.recent",
+            "search.recent_apps",
+            "search.phone_link",
             "search.places",
             "search.all_apps",
             "search.apps_as",
@@ -568,6 +572,12 @@ fn look(l: &mut List) {
     let cfg = &st.cfg;
     l.section(tr("Glass"));
     // What would change nothing is not there, and the reason is.
+    l.section(tr("Windows and apps"));
+    l.toggle(tr("Theme window bars and borders"), tr("Applies Smooth's colours to other apps, File Explorer and file pickers"), cfg.look.theme_windows, |c| c.look.theme_windows ^= true);
+    l.toggle(tr("Match Windows app theme"), tr("Syncs Light or Dark mode for File Explorer, file pickers and apps"), cfg.look.sync_windows_theme, |c| c.look.sync_windows_theme ^= true);
+    if cfg.look.sync_windows_theme && cfg.look.theme == Theme::Auto {
+        l.note(tr("Pick Dark or Light above to sync the Windows app theme."));
+    }
     let own = st.contrast.is_none();
     if !own {
         l.note(tr("A contrast theme is switched on in Windows, so its colours are used here too."));
@@ -1074,6 +1084,11 @@ fn search(l: &mut List) {
     l.toggle(tr("Show pinned apps"), "", cfg.search.pinned, |c| c.search.pinned ^= true);
     if cfg.search.pinned {
         l.button(tr("Pins of the Windows menu"), tr("Adds them to those here, once. What is in a folder comes as single apps"), tr("Take over"), Act::TakePins);
+    }
+    l.toggle(tr("Show recent apps"), "", cfg.search.recent_apps, |c| c.search.recent_apps ^= true);
+    l.toggle(tr("Phone Link"), tr("Show Phone Link beside Start"), cfg.search.phone_link, |c| c.search.phone_link ^= true);
+    for id in &st.recent_apps.hidden {
+        l.button(&st.app_name(id), tr("Removed from recent apps"), tr("Show again"), Act::RecentRestore(id.clone()));
     }
     l.toggle(tr("Show recent files"), "", cfg.search.recent, |c| c.search.recent ^= true);
     l.toggle(tr("Folders beside the power button"), tr("Documents, downloads and pictures"), cfg.search.places, |c| c.search.places ^= true);

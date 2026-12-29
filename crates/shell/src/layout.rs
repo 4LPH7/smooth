@@ -250,6 +250,16 @@ pub fn aside(ctx: Ctx, s: (f32, f32), by: (f32, f32)) -> (Rect, (f32, f32)) {
     (rect(x, y, m.w, m.h), (x - m.x, y - m.y))
 }
 
+pub fn beside(ctx: Ctx, parent: Rect, row: Rect, s: (f32, f32)) -> Rect {
+    let right = parent.right() + 4.0;
+    let x = if right + s.0 <= ctx.w - MARGIN { right } else { (parent.x - 4.0 - s.0).max(MARGIN) };
+    // Keep the cascade within the parent when it fits, clear of the bar.
+    let top = parent.y.min(parent.bottom() - s.1);
+    let bottom = parent.y.max(parent.bottom() - s.1);
+    let y = (row.y - 7.0).clamp(top, bottom).clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN));
+    rect(x, y, s.0, s.1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

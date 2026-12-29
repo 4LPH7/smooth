@@ -8,6 +8,7 @@ use smooth_core::tasks::Aside;
 use smooth_core::{rect, Rect};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -600,6 +601,51 @@ pub fn behind_desktop() -> Vec<isize> {
     std::iter::successors(desktop, below).skip(1).take(1000).map(id).collect()
 }
 
+/// Visible windows that sit behind a raised shell desktop (`Win+D`) without being minimized.
+pub struct DesktopOcclusion {
+    bounds: RECT,
+    behind: HashSet<isize>,
+}
+impl DesktopOcclusion {
+    pub fn hides(&self, h: isize, m: &crate::util::Monitor) -> bool {
+        self.hides_rect(h, RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h })
+    }
+    fn hides_rect(&self, h: isize, r: RECT) -> bool {
+        self.behind.contains(&h) && self.bounds.left <= r.left && self.bounds.top <= r.top && self.bounds.right >= r.right && self.bounds.bottom >= r.bottom
+    }
+}
+/// Snapshot of windows occluded behind the real shell desktop (`GetShellWindow`).
+pub fn desktop_occlusion() -> Option<DesktopOcclusion> {
+    struct Walk {
+        desktop: HWND,
+        seen: bool,
+        behind: HashSet<isize>,
+    }
+    unsafe extern "system" fn add(h: HWND, l: LPARAM) -> BOOL {
+        let walk = unsafe { &mut *(l.0 as *mut Walk) };
+        if walk.seen {
+            if unsafe { IsWindowVisible(h).as_bool() } {
+                walk.behind.insert(id(h));
+            }
+        } else if h == walk.desktop {
+            walk.seen = true;
+        }
+        true.into()
+    }
+    unsafe {
+        // Use the real shell window, not any unrelated window named Progman/WorkerW.
+        let desktop = GetShellWindow();
+        if desktop.is_invalid() || !IsWindowVisible(desktop).as_bool() || IsIconic(desktop).as_bool() || cloaked(desktop) {
+            return None;
+        }
+        let mut bounds = RECT::default();
+        GetWindowRect(desktop, &mut bounds).ok()?;
+        let mut walk = Walk { desktop, seen: false, behind: HashSet::new() };
+        EnumWindows(Some(add), LPARAM(&mut walk as *mut _ as isize)).ok()?;
+        walk.seen.then_some(DesktopOcclusion { bounds, behind: walk.behind })
+    }
+}
+
 /// The monitor a window covers completely, taskbar area included.
 pub fn fullscreen(h: isize) -> Option<isize> {
     unsafe {
@@ -809,6 +855,32 @@ fn is_bubble(h: HWND) -> bool {
         GetWindowRect(h, &mut r).is_ok() && GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m).as_bool() && bubble_size(r, m.rcMonitor)
     }
 }
+/// Whether the shell is currently replacing Windows' volume/brightness OSD bubbles.
+pub static HIDE_BUBBLE: AtomicBool = AtomicBool::new(false);
+static VOLUME_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+static BUBBLE_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+
+fn tick_ms() -> u64 {
+    unsafe { windows::Win32::System::SystemInformation::GetTickCount64() }
+}
+/// Hint the WinEvent hook thread that volume just changed, so the native OSD hides with zero hop.
+pub fn note_volume_recent() {
+    VOLUME_UNTIL_MS.store(tick_ms() + 400, Relaxed);
+}
+/// Hint the WinEvent hook thread that Smooth's pill owns the current OSD burst (volume or brightness).
+pub fn note_bubble_taken() {
+    BUBBLE_UNTIL_MS.store(tick_ms() + 1500, Relaxed);
+}
+fn maybe_hide_bubble(h: HWND) {
+    if !HIDE_BUBBLE.load(Relaxed) {
+        return;
+    }
+    let now = tick_ms();
+    if now <= VOLUME_UNTIL_MS.load(Relaxed) || now <= BUBBLE_UNTIL_MS.load(Relaxed) || crate::power::panel_changed_now().is_some() {
+        // Hide directly on the hook thread before the first compositor frame can flash.
+        let _ = unsafe { ShowWindowAsync(h, SW_HIDE) };
+    }
+}
 /// Hide it, if it is still what it was. Explorer shows it again by itself the next time, whether we are there or not.
 pub fn hide_bubble(h: isize) {
     let h = hwnd(h);
@@ -919,11 +991,47 @@ pub fn watch(post: Post<Change>) {
                 MOVED.set(Some(now));
                 Change::Moved
             }
+            EVENT_OBJECT_UNCLOAKED => {
+                let c = class(h);
+                match c.as_str() {
+                    "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {
+                        crate::taskbar::cover_window(h);
+                        let now = Instant::now();
+                        if SHOWN.get().is_some_and(|t| now - t < MOVES) {
+                            return;
+                        }
+                        SHOWN.set(Some(now));
+                        Change::Taskbar
+                    }
+                    ISLAND if is_bubble(h) => {
+                        maybe_hide_bubble(h);
+                        return tell(Change::Bubble(id(h)));
+                    }
+                    _ => {
+                        if crate::theme::active() && unsafe { GetAncestor(h, GA_ROOT) } == h {
+                            crate::theme::shown(id(h), c);
+                        }
+                        Change::List
+                    }
+                }
+            }
             EVENT_OBJECT_SHOW => {
-                match class(h).as_str() {
-                    "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}
-                    ISLAND if is_bubble(h) => return tell(Change::Bubble(id(h))),
-                    _ => return,
+                let c = class(h);
+                match c.as_str() {
+                    "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {
+                        // Hide right away before throttling follow-up notifications.
+                        crate::taskbar::cover_window(h);
+                    }
+                    ISLAND if is_bubble(h) => {
+                        maybe_hide_bubble(h);
+                        return tell(Change::Bubble(id(h)));
+                    }
+                    _ => {
+                        if crate::theme::active() && unsafe { GetAncestor(h, GA_ROOT) } == h {
+                            crate::theme::shown(id(h), c);
+                        }
+                        return;
+                    }
                 }
                 // Explorer may show it as often as we hide it. Whoever hears of it looks again a little later.
                 let now = Instant::now();
@@ -1097,6 +1205,17 @@ mod tests {
         for p in all {
             assert!(listed_game(&p.to_lowercase()), "{p}");
         }
+    }
+    #[test]
+    fn raised_desktop_only_occludes_windows_behind_it_on_covered_monitors() {
+        let primary = RECT { left: 0, top: 0, right: 3200, bottom: 2000 };
+        let other = RECT { left: 3200, top: 0, right: 5120, bottom: 1080 };
+        let desktop = DesktopOcclusion { bounds: primary, behind: [42].into_iter().collect() };
+        assert!(desktop.hides_rect(42, primary), "Win+D raised the desktop without minimizing the game");
+        assert!(!desktop.hides_rect(43, primary), "window above desktop is still visible");
+        assert!(!desktop.hides_rect(42, other), "different monitor is not fully covered");
+        let desktop = DesktopOcclusion { bounds: primary, behind: HashSet::new() };
+        assert!(!desktop.hides_rect(42, primary), "second Win+D brings the game back");
     }
     #[test]
     fn borderless_maximised_windows_are_not_full_screen() {

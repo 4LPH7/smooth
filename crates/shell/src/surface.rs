@@ -4,7 +4,7 @@ use crate::state::{Act, Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, push, soft_edges, Caret, Frame, Lens, Marquee, Verse, Wave};
+use smooth_compose::parts::{glide, push, soft_edges, BlurVeil, Caret, Frame, Lens, Marquee, ProgressiveBlur, Verse, Wave};
 use smooth_compose::play;
 use smooth_compose::reading::reads_rtl;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
@@ -127,7 +127,7 @@ fn hover(cx: &Cx, area: (f32, f32)) -> Result<Frame> {
 }
 
 impl Body {
-    fn new(cx: &Cx, host: &ContainerVisual, area: Rect, total: f32, day: Option<Date>) -> Result<Body> {
+    fn new(cx: &Cx, host: &ContainerVisual, area: Rect, total: f32, day: Option<Date>, solid: bool) -> Result<Body> {
         let c = &cx.gfx.compositor;
         let k = cx.scale;
         let a = px(area, k);
@@ -139,6 +139,17 @@ impl Body {
         clip.Children()?.InsertAtTop(&scroller)?;
         let hover = hover(cx, (a.w, total * k))?;
         scroller.Children()?.InsertAtTop(&hover.visual)?;
+        let _edge_blur = if !solid && total > area.h + 1.0 {
+            let tint = cx.st.pal.tint.0.alpha(cx.st.pal.tint.0.a * 0.85);
+            ProgressiveBlur::new(cx.gfx, &scroller.cast()?, (a.w, a.h), total * k, 42.0 * k, tint).ok().inspect(|pb| {
+                if let Ok(kids) = clip.Children() {
+                    let _ = kids.InsertAtTop(&pb.top);
+                    let _ = kids.InsertAtTop(&pb.bottom);
+                }
+            })
+        } else {
+            None
+        };
         let thumb = c.CreateSpriteVisual()?;
         thumb.SetBrush(&c.CreateColorBrushWithColor(smooth_compose::glass::ui_color(cx.st.pal.faint))?)?;
         thumb.SetOpacity(0.0)?;
@@ -453,11 +464,35 @@ pub enum Poke {
 pub const LEAP: f32 = 15.0;
 pub const STEP: f32 = 6.0;
 
-/// One content of the glass. Another panel is a new page fading in; another list under the
-/// same chrome keeps this page and cross-fades only the list.
+/// Starting `(dx, dy)` offset for an incoming shift, or exit drift when negative magnitudes are passed.
+fn shift_offset(s: views::Shift, hx: f32, hy: f32) -> (f32, f32) {
+    match s {
+        views::Shift::Left => (hx, 0.0),
+        views::Shift::Right => (-hx, 0.0),
+        views::Shift::Up => (0.0, hy),
+        views::Shift::Down => (0.0, -hy),
+        views::Shift::None => (0.0, 0.0),
+    }
+}
+
+/// Work in page coordinates so adding a section never pushes the last fade past removal.
+fn band_timing(total: Duration, h: f32, top: f32, bottom: f32, bar_below: bool, opening: bool) -> (Duration, Duration) {
+    let distance = if bar_below == opening { h - bottom } else { top };
+    let stagger = total.mul_f32(if opening { 0.32 } else { 0.40 });
+    (stagger.mul_f32((distance / h.max(1.0)).clamp(0.0, 1.0)), total - stagger)
+}
+
+/// One content of the glass. Another panel is a new page fading/gliding in; another list under the
+/// same chrome keeps this page and slides/cross-fades only the list.
 pub struct Page {
     root: ContainerVisual,
+    stage: ContainerVisual,
+    /// Optional container holding sliced `chrome` bands for bottom-to-top cascading reveals.
+    bands_host: ContainerVisual,
+    bands: Vec<(ContainerVisual, SpriteVisual, f32, f32)>,
+    body_band: Option<usize>,
     above: ContainerVisual,
+    above_stage: ContainerVisual,
     chrome: Layer,
     size: Rect,
     body: Option<Body>,
@@ -474,6 +509,7 @@ pub struct Page {
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,
     turned: bool,
+    solid: bool,
     /// Follows the pointer, so it is not told where to be.
     pub held: Option<String>,
     pub out: Out,
@@ -485,16 +521,26 @@ fn ring_spring(follow: Option<Spring>, has_thumbs: bool) -> Option<Spring> {
 }
 
 impl Page {
-    fn new(cx: &Cx, glass: &Glass) -> Result<Page> {
+    fn new(cx: &Cx, glass: &Glass, solid: bool) -> Result<Page> {
         let c = &cx.gfx.compositor;
-        let (root, above) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
+        let (root, stage, bands_host, above, above_stage) =
+            (c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         let chrome = cx.gfx.layer()?;
-        root.Children()?.InsertAtTop(&chrome.visual)?;
+        stage.Children()?.InsertAtTop(&chrome.visual)?;
+        bands_host.SetIsVisible(false)?;
+        stage.Children()?.InsertAtTop(&bands_host)?;
+        root.Children()?.InsertAtTop(&stage)?;
+        above.Children()?.InsertAtTop(&above_stage)?;
         glass.content.Children()?.InsertAtTop(&root)?;
         glass.above.Children()?.InsertAtTop(&above)?;
         Ok(Page {
             root,
+            stage,
+            bands_host,
+            bands: vec![],
+            body_band: None,
             above,
+            above_stage,
             chrome,
             size: Rect::default(),
             body: None,
@@ -509,15 +555,118 @@ impl Page {
             sprites: HashMap::new(),
             gone: vec![],
             turned: false,
+            solid,
             held: None,
             out: Out::default(),
         })
     }
 
+    fn body_host(&self) -> &ContainerVisual {
+        self.body_band.and_then(|i| self.bands.get(i)).map_or(&self.stage, |b| &b.0)
+    }
+
     fn drop_part(&self, v: &impl Interface) {
         if let Ok(v) = v.cast::<Visual>() {
-            let _ = self.root.Children().and_then(|c| c.Remove(&v));
+            let _ = self.stage.Children().and_then(|c| c.Remove(&v));
+            for (cv, _, _, _) in &self.bands {
+                let _ = cv.Children().and_then(|c| c.Remove(&v));
+            }
         }
+    }
+
+    /// Partition `chrome`'s single painted surface across clipped band visuals so Home sections
+    /// can cascade in and out at zero extra repaint or memory cost.
+    fn sync_bands(&mut self, cx: &Cx) -> Result<()> {
+        let wanted = &self.out.bands;
+        if wanted.is_empty() {
+            if !self.bands.is_empty() {
+                let kids = self.bands_host.Children()?;
+                for (cv, _, _, _) in self.bands.drain(..) {
+                    let _ = kids.Remove(&cv);
+                }
+                self.bands_host.SetIsVisible(false)?;
+                self.chrome.visual.SetIsVisible(true)?;
+                self.body_band = None;
+            }
+            return Ok(());
+        }
+        let c = &cx.gfx.compositor;
+        let k = cx.scale;
+        let (pw, ph) = (self.size.w, self.size.h);
+        self.bands_host.SetSize(Vector2 { X: pw, Y: ph })?;
+        let same_shape = self.bands.len() == wanted.len() && self.bands.iter().zip(wanted).all(|(b, (y0, y1))| (b.2 - y0).abs() < 0.5 && (b.3 - y1).abs() < 0.5);
+        if !same_shape {
+            let body_clip = self.body.as_ref().map(|b| b.clip.clone());
+            if let Some(clip) = &body_clip {
+                self.drop_part(clip);
+            }
+            let kids = self.bands_host.Children()?;
+            for (cv, _, _, _) in self.bands.drain(..) {
+                let _ = kids.Remove(&cv);
+            }
+            for &(y0, y1) in wanted {
+                let cv = c.CreateContainerVisual()?;
+                cv.SetSize(Vector2 { X: pw, Y: ph })?;
+                let sp = c.CreateSpriteVisual()?;
+                sp.SetSize(Vector2 { X: pw, Y: ph })?;
+                sp.SetBrush(self.chrome.brush())?;
+                let clip = c.CreateInsetClip()?;
+                clip.SetTopInset((y0 * k).round().clamp(0.0, ph))?;
+                clip.SetBottomInset((ph - (y1 * k).round()).clamp(0.0, ph))?;
+                sp.SetClip(&clip)?;
+                cv.Children()?.InsertAtTop(&sp)?;
+                kids.InsertAtTop(&cv)?;
+                self.bands.push((cv, sp, y0, y1));
+            }
+            self.body_band = self.out.body_band;
+            if let Some(clip) = body_clip {
+                let _ = self.body_host().Children().and_then(|k| k.InsertAtTop(&clip));
+            }
+        } else {
+            self.body_band = self.out.body_band;
+        }
+        self.chrome.visual.SetIsVisible(false)?;
+        self.bands_host.SetIsVisible(true)
+    }
+
+    /// Follow the glass edge, with slightly more travel for sections further from the bar.
+    pub fn cascade(&self, cx: &Cx, glass: &Glass, opening: bool) -> Result<()> {
+        let total = cx.motion.home(opening);
+        let bottom = glass.anchor().1 >= 0.5;
+        // The page still dissolves on devices without backdrop effects.
+        let _ = glass.sweep(opening, total);
+        if total.is_zero() {
+            return if opening { Ok(()) } else { self.leave(total, None, (0.0, 0.0)) };
+        }
+        if opening {
+            glass.reveal_content(if self.bands.is_empty() { &self.root } else { &self.bands_host })?;
+        }
+        let direction = if bottom { 1.0 } else { -1.0 };
+        let amplitude = if cx.motion.style == smooth_motion::Style::Calm { 0.45 } else { 1.0 };
+        let h = self.size.h / cx.scale;
+        for (cv, _, y0, y1) in &self.bands {
+            let (delay, duration) = band_timing(total, h, *y0, *y1, bottom, opening);
+            let distance = if bottom { h - y1 } else { *y0 };
+            let depth = (distance / h).clamp(0.0, 1.0);
+            // Let each section settle with its fade, without a trailing spring.
+            let dy = direction * (5.0 + 9.0 * depth) * amplitude * cx.scale;
+            let visual: Visual = cv.cast()?;
+            if opening {
+                smooth_compose::glass::tween(&visual, h!("Offset.Y"), Some(dy), 0.0, duration, delay)?;
+                fade(cv, Some(0.0), 1.0, duration, delay)?;
+            } else {
+                smooth_compose::glass::tween(&visual, h!("Offset.Y"), None, dy, duration, delay)?;
+                fade(cv, None, 0.0, duration, delay)?;
+            }
+        }
+        if !opening {
+            fade(&self.above, None, 0.0, total, Duration::ZERO)?;
+            // Hover and focus frames are siblings of the bands.
+            for f in [&self.hover, &self.focus, &self.ring].into_iter().flatten() {
+                f.hide(cx.motion.content_out())?;
+            }
+        }
+        Ok(())
     }
 
     /// The scrolled part a place is in.
@@ -530,10 +679,11 @@ impl Page {
     }
     /// Put a scrolled part where the chrome has left room for it. It stays where it was scrolled to,
     /// unless it shows something else now.
-    fn lay(&mut self, cx: &Cx, w: &What, was: Option<Body>, room: Option<(Rect, f32)>, day: Option<Date>, swap: bool) -> Result<Option<Body>> {
+    fn lay(&mut self, cx: &Cx, w: &What, was: Option<Body>, room: Option<(Rect, f32)>, day: Option<Date>, shift: Option<views::Shift>) -> Result<Option<Body>> {
+        let swap = shift.is_some();
         let Some((area, total)) = room else {
             match was {
-                Some(b) if swap => self.retire(cx, b)?,
+                Some(b) if swap => self.retire(cx, b, shift.unwrap_or(views::Shift::None))?,
                 Some(b) => self.drop_part(&b.clip),
                 None => {}
             }
@@ -542,12 +692,22 @@ impl Page {
         let mut b = match was {
             Some(b) if !swap && b.area == area && b.total == total && b.day == day => b,
             was => {
-                let mut b = Body::new(cx, &self.root, area, total, day)?;
+                let mut b = Body::new(cx, if day.is_some() { &self.stage } else { self.body_host() }, area, total, day, self.solid)?;
                 if swap {
                     b.scroll = 0.0;
+                    if !self.solid && !cx.motion.content_in().is_zero() {
+                        let sigma = 6. * cx.scale;
+                        if let Ok(veil) = BlurVeil::new(cx.gfx, (area.w * cx.scale, area.h * cx.scale), sigma) {
+                            b.clip.Children()?.InsertBelow(&veil.visual, &b.thumb)?;
+                            veil.clear(sigma, cx.motion.content_in().mul_f32(1.35))?;
+                        }
+                    }
+                    let (dx, dy) = shift_offset(shift.unwrap_or(views::Shift::None), 12. * cx.scale, 9. * cx.scale);
+                    glide(&b.scroller, dx, dy, None)?;
+                    glide(&b.scroller, 0., 0., cx.motion.slide())?;
                     fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                     if let Some(old) = was {
-                        self.retire(cx, old)?;
+                        self.retire(cx, old, shift.unwrap_or(views::Shift::None))?;
                     }
                 } else if let Some(old) = was {
                     self.drop_part(&old.clip);
@@ -565,16 +725,27 @@ impl Page {
     }
 
     /// The list that was there fades out under the new one, then goes.
-    fn retire(&mut self, cx: &Cx, old: Body) -> Result<()> {
+    fn retire(&mut self, cx: &Cx, old: Body, shift: views::Shift) -> Result<()> {
         let out = cx.motion.content_out();
         fade(&old.clip, None, 0.0, out, Duration::ZERO)?;
-        self.gone.push((self.root.clone(), old.clip.cast()?, Instant::now() + out));
+        if let Some(slide) = cx.motion.slide() {
+            let (dx, dy) = shift_offset(shift, -8.0 * cx.scale, -7.0 * cx.scale);
+            if dx != 0.0 {
+                go(&old.scroller, h!("Offset.X"), None, dx, Some(slide), Duration::ZERO)?;
+            }
+            if dy != 0.0 {
+                let base = -(old.scroll * cx.scale).round();
+                go(&old.scroller, h!("Offset.Y"), None, base + dy, Some(slide), Duration::ZERO)?;
+            }
+        }
+        let host = self.body_host().clone();
+        self.gone.push((host, old.clip.cast()?, Instant::now() + out));
         Ok(())
     }
 
     /// `at`: the glass' target in units of the interface. `swap`: another list under the same
-    /// chrome, so the list cross-fades and starts at its top, however alike the two lists are.
-    fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: bool) -> Result<()> {
+    /// chrome, so the list slides/cross-fades and starts at its top, however alike the two lists are.
+    fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: Option<views::Shift>) -> Result<()> {
         let k = cx.scale;
         let p = px(at, k);
         if (p.w, p.h) != (self.size.w, self.size.h) {
@@ -587,10 +758,10 @@ impl Page {
             }
         }
         // An island a little different: the new picture is there before the old one goes, so what is in both does not move.
-        let soft = swap && matches!(w, What::Island(_)) && !cx.motion.content_in().is_zero();
+        let soft = swap.is_some() && matches!(w, What::Island(_)) && !cx.motion.content_in().is_zero();
         if soft {
             let new = cx.gfx.layer()?;
-            self.root.Children()?.InsertAbove(&new.visual, &self.chrome.visual)?;
+            self.stage.Children()?.InsertAbove(&new.visual, &self.chrome.visual)?;
             let old = std::mem::replace(&mut self.chrome, new);
             fade(&self.chrome.visual, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
             self.part_out(cx, old.visual.cast()?, true)?;
@@ -602,12 +773,13 @@ impl Page {
             out = ui.done();
         })?;
         self.out = out;
+        self.sync_bands(cx)?;
         self.parts(cx, soft)?;
         self.sprites(cx)?;
         let (body, day) = (self.body.take(), self.day.take());
         self.body = self.lay(cx, w, body, self.out.body, None, swap)?;
-        self.day = self.lay(cx, w, day, self.out.day, Some(cx.st.day), false)?;
-        if swap {
+        self.day = self.lay(cx, w, day, self.out.day, Some(cx.st.day), None)?;
+        if swap.is_some() {
             // Places have new numbers: no frame may stay on the place it had.
             self.hover(cx, None)?;
             self.focus(cx, w, None)?;
@@ -623,12 +795,12 @@ impl Page {
         }
         let time = cx.motion.content_in();
         fade(&v, None, 0.0, time, time.mul_f32(0.5))?;
-        self.gone.push((self.root.clone(), v, Instant::now() + time.mul_f32(1.5)));
+        self.gone.push((self.stage.clone(), v, Instant::now() + time.mul_f32(1.5)));
         Ok(())
     }
 
     fn parts(&mut self, cx: &Cx, soft: bool) -> Result<()> {
-        let (k, pal, kids) = (cx.scale, &cx.st.pal, self.root.Children()?);
+        let (k, pal, kids) = (cx.scale, &cx.st.pal, self.stage.Children()?);
         let area = (self.size.w, self.size.h);
         match self.out.ring {
             Some((r, q)) => {
@@ -745,7 +917,7 @@ impl Page {
     /// Match the sprites on screen with the ones the view declared: move, change, add, remove.
     fn sprites(&mut self, cx: &Cx) -> Result<()> {
         let k = cx.scale;
-        let kids = self.above.Children()?;
+        let kids = self.above_stage.Children()?;
         let edge = cx.st.cfg.bar.edge;
         let (long, deep) = edge.turn((self.size.w, self.size.h));
         let list = std::mem::take(&mut self.out.sprites);
@@ -826,7 +998,7 @@ impl Page {
                 _ => continue,
             };
             fade(&v, None, 0.0, out, Duration::ZERO)?;
-            self.gone.push((self.above.clone(), v, Instant::now() + out));
+            self.gone.push((self.above_stage.clone(), v, Instant::now() + out));
         }
         self.out.sprites = list;
         // New ones came in on top.
@@ -834,7 +1006,7 @@ impl Page {
     }
     fn raise_held(&self) -> Result<()> {
         if let Some((holder, _)) = self.held.as_ref().and_then(|k| self.sprites.get(k)?.pic.as_ref()) {
-            let kids = self.above.Children()?;
+            let kids = self.above_stage.Children()?;
             kids.Remove(holder)?;
             kids.InsertAtTop(holder)?;
         }
@@ -912,7 +1084,7 @@ impl Page {
         // Above what is painted, below what moves.
         let (host, above, x, y): (_, Visual, _, _) = match self.part(p) {
             Some(b) => (b.scroller.clone(), b.hover.visual.cast()?, x - b.area.x, y - b.area.y + b.scroll),
-            _ => (self.root.clone(), self.chrome.visual.cast()?, x, y),
+            _ => (self.stage.clone(), self.chrome.visual.cast()?, x, y),
         };
         let v = play::bloom(cx.gfx, px(r, k), q * k, (x * k, y * k), light, time)?;
         host.Children()?.InsertAbove(&v, &above)?;
@@ -924,7 +1096,7 @@ impl Page {
         let layer = cx.gfx.layer()?;
         layer.paint(DRAG_SIZE, DRAG_SIZE, cx.scale, |p| views::start::drag_icon(&Ui::new(p, cx.st, cx.ctx), tile))?;
         layer.visual.SetOpacity(0.85)?;
-        self.above.Children()?.InsertAtTop(&layer.visual)?;
+        self.above_stage.Children()?.InsertAtTop(&layer.visual)?;
         Ok(DragIcon { host: self.above.clone(), layer })
     }
 
@@ -1009,7 +1181,7 @@ impl Page {
             Some((Place::Chrome(_), r, q)) => {
                 if self.hover.is_none() {
                     let f = hover(cx, (self.size.w, self.size.h))?;
-                    self.root.Children()?.InsertAbove(&f.visual, &self.chrome.visual)?;
+                    self.stage.Children()?.InsertAbove(&f.visual, &if self.bands.is_empty() { self.chrome.visual.cast::<Visual>()? } else { self.bands_host.cast::<Visual>()? })?;
                     self.hover = Some(f);
                 }
                 let f = self.hover.as_ref().unwrap();
@@ -1054,7 +1226,7 @@ impl Page {
             Place::Chrome(_) => {
                 if self.focus.is_none() {
                     let f = make(self.size.w, self.size.h)?;
-                    self.root.Children()?.InsertAtTop(&f.visual)?;
+                    self.stage.Children()?.InsertAtTop(&f.visual)?;
                     self.focus = Some(f);
                 }
                 self.focus.as_ref().unwrap().go(px(r, k), q * k, None, Duration::ZERO)
@@ -1099,6 +1271,13 @@ impl Page {
         let spring = cx.motion.follow().filter(|_| !turn.fine).map(|s| Spring::new(s.omega, 1.0));
         match self.list(at) {
             Some(b) => b.go(cx, w, b.scroll + turn.distance(crate::win::wheel_lines(), b.area.h), spring).map(|_| true),
+            None => Ok(false),
+        }
+    }
+    pub fn scroll_to(&mut self, cx: &Cx, w: &What, to: f32) -> Result<bool> {
+        let spring = cx.motion.follow().map(|s| Spring::new(s.omega, 1.0));
+        match self.body.as_mut().filter(|b| b.limit() > 0.0) {
+            Some(b) => b.go(cx, w, to, spring).map(|_| true),
             None => Ok(false),
         }
     }
@@ -1148,9 +1327,20 @@ impl Page {
         }
         Ok(())
     }
-    fn leave(&self, time: Duration) -> Result<()> {
+    fn leave(&self, time: Duration, slide: Option<Spring>, drift: (f32, f32)) -> Result<()> {
         fade(&self.root, None, 0.0, time, Duration::ZERO)?;
-        fade(&self.above, None, 0.0, time, Duration::ZERO)
+        fade(&self.above, None, 0.0, time, Duration::ZERO)?;
+        if let Some(s) = slide {
+            for v in [&self.stage, &self.above_stage] {
+                if drift.0 != 0.0 {
+                    go(v, h!("Offset.X"), None, drift.0, Some(s), Duration::ZERO)?;
+                }
+                if drift.1 != 0.0 {
+                    go(v, h!("Offset.Y"), None, drift.1, Some(s), Duration::ZERO)?;
+                }
+            }
+        }
+        Ok(())
     }
     fn remove(&self, glass: &Glass) {
         let _ = glass.content.Children().and_then(|c| c.Remove(&self.root));
@@ -1176,6 +1366,7 @@ pub struct Surface {
     pub glass: Glass,
     pub page: Page,
     old: Vec<(Page, Instant)>,
+    solid: bool,
     /// Where it is or is heading, in units of the interface.
     pub rect: Rect,
 }
@@ -1188,11 +1379,25 @@ impl Surface {
             glass.over()?;
         }
         glass.style(style, &cx.st.pal)?;
+        Self::with_glass(cx, style, glass, what, r, anchor)
+    }
+    pub fn with_glass(cx: &Cx, style: &GlassStyle, glass: Glass, what: &What, r: Rect, anchor: (f32, f32)) -> Result<Surface> {
         glass.set_anchor(anchor.0, anchor.1)?;
-        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what, cx.ctx.monitor), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
-        s.glass.move_to(s.shape(cx, r), None)?;
-        s.page.paint(cx, &s.glass, what, r, false)?;
+        let solid = matches!(style.backdrop, smooth_compose::Backdrop::Solid);
+        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what, cx.ctx.monitor), swapped: false, page: Page::new(cx, &glass, solid)?, glass, old: vec![], solid, rect: r };
+        // Retarget a closing lens directly, preserving its velocity.
+        let spring = if s.glass.leaving() { cx.motion.home_expand() } else { None };
+        s.glass.move_to(s.shape(cx, r), spring)?;
+        s.page.paint(cx, &s.glass, what, r, None)?;
         Ok(s)
+    }
+    /// Keep only the optical layers. Never retain old controls or their pixels.
+    pub fn into_glass(self) -> Glass {
+        self.page.remove(&self.glass);
+        for (page, _) in self.old {
+            page.remove(&self.glass);
+        }
+        self.glass
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
         Shape { rect: px(r, cx.scale), radius: views::radius(cx.st, &self.what, (r.w, r.h)) * cx.scale }
@@ -1224,7 +1429,7 @@ impl Surface {
         let out = motion.content_out();
         // When Start itself is going away, the icon is no longer there.
         let Some(to) = icon else { return self.glass.fade_out(out) };
-        self.page.leave(out)?;
+        self.page.leave(out, None, (0., 0.))?;
         self.glass.move_to(to, motion.retreat())?;
         self.glass.fade_out(self.glass.left(Instant::now()))
     }
@@ -1232,6 +1437,7 @@ impl Surface {
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {
         let key = views::key(cx.st, what, cx.ctx.monitor);
         let mut change = views::change(&self.key, &key);
+        let shift = views::shift(&self.key, &key);
         let other = self.what != *what;
         // The words of a bubble that stays where it is simply change.
         let stays = matches!(what, What::Tip(_)) && (self.rect.cx() - r.cx()).abs() < 1.0 && self.rect.y == r.y;
@@ -1241,14 +1447,14 @@ impl Surface {
         self.what = what.clone();
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
         if change == views::Change::Content {
-            // The chrome is painted again where it stands; only the list cross-fades.
+            // The chrome is painted again where it stands; only the list slides and cross-fades.
             self.key = key;
             self.swapped = true;
-            self.page.paint(cx, &self.glass, what, r, true)?;
+            self.page.paint(cx, &self.glass, what, r, Some(shift))?;
         } else if change == views::Change::Page {
             self.key = key;
             let ring = self.page.ring.as_ref().and_then(|f| f.at());
-            let mut next = Page::new(cx, &self.glass)?;
+            let mut next = Page::new(cx, &self.glass, self.solid)?;
             let mut fill = || -> Result<()> {
                 // The selection frame crosses over from the old page.
                 if let Some(at) = ring {
@@ -1260,7 +1466,7 @@ impl Surface {
                     self.glass.pin(&next.above, next.size.w, next.size.h)?;
                     next.ring = Some(f);
                 }
-                next.paint(cx, &self.glass, what, r, false)
+                next.paint(cx, &self.glass, what, r, None)
             };
             // Half a page must not stay behind.
             fill().inspect_err(|_| next.remove(&self.glass))?;
@@ -1268,23 +1474,24 @@ impl Surface {
             // The pages change places even if they do not move: one of them would stay for good.
             let entered = next.enter(cx.motion, self.glass.anchor());
             let was = std::mem::replace(&mut self.page, next);
-            let left = was.leave(out);
+            let left = was.leave(out, cx.motion.slide(), shift_offset(shift, -10. * cx.scale, -7. * cx.scale));
             self.old.push((was, Instant::now() + out));
             entered.and(left)?;
         } else if sized || other || dirty & views::topics(what) != 0 {
-            self.page.paint(cx, &self.glass, what, r, false)?;
+            self.page.paint(cx, &self.glass, what, r, None)?;
         }
         self.rect = r;
         self.glass.move_to(self.shape(cx, r), spring)
     }
     /// Colours or sizes changed: start over, without a transition.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
+        self.solid = matches!(style.backdrop, smooth_compose::Backdrop::Solid);
         self.glass.style(style, &cx.st.pal)?;
         for (p, _) in self.old.drain(..) {
             p.remove(&self.glass);
         }
-        let mut next = Page::new(cx, &self.glass)?;
-        next.paint(cx, &self.glass, &self.what, self.rect, false).inspect_err(|_| next.remove(&self.glass))?;
+        let mut next = Page::new(cx, &self.glass, self.solid)?;
+        next.paint(cx, &self.glass, &self.what, self.rect, None).inspect_err(|_| next.remove(&self.glass))?;
         if let (Some(b), Some(old)) = (&mut next.body, &self.page.body) {
             b.resume(cx, &self.what, old.scroll).inspect_err(|_| next.remove(&self.glass))?;
         }

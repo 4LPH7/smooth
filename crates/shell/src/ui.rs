@@ -70,7 +70,7 @@ pub mod g {
     pub const KEYBOARD: char = '\u{E765}';
     pub const MOUSE: char = '\u{E962}';
     pub const GAMEPAD: char = '\u{E7FC}';
-    pub const PHONE: char = '\u{E8EA}';
+
     pub const PERSON: char = '\u{E77B}';
     pub const BRUSH: char = '\u{E771}';
     pub const APPS: char = '\u{E71D}';
@@ -103,6 +103,12 @@ pub mod g {
     pub const QR: char = '\u{ED14}';
     pub const KEY: char = '\u{E8D7}';
     pub const STOP: char = '\u{E71A}';
+    pub const CHAT: char = '\u{E8BD}';
+    pub const PHONE: char = '\u{E8EA}';
+    pub const CALL: char = '\u{E717}';
+    pub const SEND: char = '\u{E724}';
+    pub const LIST: char = '\u{E8FD}';
+    pub const GRID: char = '\u{F0E2}';
     pub const BATTERY: [char; 11] = ['\u{E850}', '\u{E851}', '\u{E852}', '\u{E853}', '\u{E854}', '\u{E855}', '\u{E856}', '\u{E857}', '\u{E858}', '\u{E859}', '\u{E83F}'];
     pub const SAVER: [char; 11] = ['\u{E863}', '\u{E864}', '\u{E865}', '\u{E866}', '\u{E867}', '\u{E868}', '\u{E869}', '\u{E86A}', '\u{E86B}', '\u{EA94}', '\u{EA95}'];
     pub const CHARGING: [char; 11] = ['\u{E85A}', '\u{E85B}', '\u{E85C}', '\u{E85D}', '\u{E85E}', '\u{E85F}', '\u{E860}', '\u{E861}', '\u{E862}', '\u{E83E}', '\u{EA93}'];
@@ -252,6 +258,10 @@ pub struct Out {
     pub centre: Option<Rect>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
+    /// Optional non-overlapping vertical bands `(y0, y1)` partitioning chrome for cascading reveals.
+    pub bands: Vec<(f32, f32)>,
+    /// Index into `bands` that owns `body`, so scrolled rows cascade together with their card.
+    pub body_band: Option<usize>,
 }
 impl Out {
     /// The same on a page of width `w` that is laid out from right to left.

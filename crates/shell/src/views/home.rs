@@ -129,6 +129,17 @@ fn no_words(ui: &mut Ui, list: Rect) {
     ui.empty(list, g::TEXT, title, tr("They come from lrclib.net"));
 }
 
+fn glass_card(ui: &Ui, r: Rect, radius: f32, rim_dark: f32, rim_light: f32) {
+    let c = ui.c;
+    let top_tint = if c.dark { smooth_core::color::Color::WHITE.alpha(0.085) } else { smooth_core::color::Color::WHITE.alpha(0.62) };
+    let bot_tint = if c.dark { smooth_core::color::Color::WHITE.alpha(0.048) } else { smooth_core::color::Color::WHITE.alpha(0.38) };
+    ui.p.fill_gradient(r, radius, &[(0.0, top_tint), (1.0, bot_tint)], false);
+    ui.p.stroke(r, radius, 0.75, c.rim.0.alpha(if c.dark { rim_dark } else { rim_light }));
+    let inset = radius.min(r.w * 0.25);
+    let lip = rect(r.x + inset, r.y + 0.75, (r.w - inset * 2.0).max(0.0), 0.75);
+    let peak = if c.dark { 0.20 } else { 0.72 };
+    ui.p.fill_gradient(lip, 0.0, &[(0.0, smooth_core::color::Color::WHITE.alpha(0.0)), (0.5, smooth_core::color::Color::WHITE.alpha(peak)), (1.0, smooth_core::color::Color::WHITE.alpha(0.0))], true);
+}
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let parts = parts(st, ui.ctx);
@@ -155,15 +166,29 @@ pub fn draw(ui: &mut Ui) {
     }
     ui.text(&date, rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
+    let mut band_start = 0.;
+    let band = |ui: &mut Ui, from: &mut f32, end: f32| {
+        ui.out.bands.push((*from, end));
+        *from = end;
+    };
+    band(ui, &mut band_start, a.y - 5.);
     if parts.media {
         media(ui, a.cut_top(116.0));
         a.cut_top(10.0);
+        band(ui, &mut band_start, a.y - 5.);
     }
     if parts.timer {
-        timer(ui, a.cut_top(52.0));
+        let timer_area = a.cut_top(52.0);
+        glass_card(ui, timer_area, 16., 0.12, 0.45);
+        timer(ui, timer_area);
         a.cut_top(10.0);
+        band(ui, &mut band_start, a.y - 5.);
     }
     if let (Some(on), Some(height)) = (tab(st), parts.list) {
+        ui.out.body_band = Some(ui.out.bands.len());
+        let group = rect(a.x, a.y, a.w, height + if tabs(st).len() > 1 { 46. } else { 0. });
+        glass_card(ui, group, 16., 0.14, 0.5);
+        band(ui, &mut band_start, group.bottom() + 5.);
         if tabs(st).len() > 1 {
             let items: Vec<_> = tabs(st)
                 .into_iter()
@@ -209,6 +234,7 @@ pub fn draw(ui: &mut Ui) {
         }
     }
     if st.cfg.home.calendar {
+        band(ui, &mut band_start, ui.p.area().h);
         calendar(ui, a, parts.events, None);
     }
 }
@@ -260,9 +286,19 @@ fn media(ui: &mut Ui, r: Rect) {
         Act::App(id) => Act::Playing(id),
         other => other,
     });
-    ui.wash(r, 18.0, tint, 0.07);
+    ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(if c.dark { 0.30 } else { 0.22 })), (1.0, tint.alpha(if c.dark { 0.08 } else { 0.06 }))], true);
+    ui.p.stroke(r, 18.0, 0.75, tint.mix(c.rim.0, 0.55).alpha(if c.dark { 0.28 } else { 0.50 }));
+    let lip = rect(r.x + 18.0, r.y + 0.75, (r.w - 36.0).max(0.0), 0.75);
+    let peak = if c.dark { 0.24 } else { 0.72 };
+    ui.p.fill_gradient(
+        lip,
+        0.0,
+        &[(0.0, smooth_core::color::Color::WHITE.alpha(0.0)), (0.5, tint.mix(smooth_core::color::Color::WHITE, 0.72).alpha(peak)), (1.0, smooth_core::color::Color::WHITE.alpha(0.0))],
+        true,
+    );
     let mut a = r.inset(12.0, 12.0);
-    let cover = a.cut_left(92.0);
+    let seek = a.cut_bottom(20.);
+    let cover = a.cut_left(72.0);
     match &st.cover {
         Some(k) => ui.p.image(&k.1, cover, 13.0, 1.0),
         None => {
@@ -321,7 +357,7 @@ fn media(ui: &mut Ui, r: Rect) {
         if st.rtl {
             ends.reverse();
         }
-        let mut row = rect(a.x, a.y + 3.0, a.w, 14.0);
+        let mut row = seek;
         ui.text(&ends[0], row.cut_left(w), 11.5, 400, c.dim);
         ui.right(&ends[1], row.cut_right(w), 11.5, 400, c.dim);
         let line = row;

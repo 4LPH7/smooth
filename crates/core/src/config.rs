@@ -465,6 +465,10 @@ pub struct Look {
     pub marquee: bool,
     pub saving: Saving,
     pub album_colour: bool,
+    /// Apply the palette to other apps' title bars and borders through DWM.
+    pub theme_windows: bool,
+    /// Keep Windows' app mode (File Explorer, file pickers) in sync with a chosen Light or Dark theme.
+    pub sync_windows_theme: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -993,6 +997,8 @@ pub struct SearchCfg {
     pub folders: bool,
     /// App ids that are not among them; the search still finds those.
     pub hidden: Vec<String>,
+    pub recent_apps: bool,
+    pub phone_link: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1123,6 +1129,8 @@ impl Default for Look {
             saving: Saving::Windows,
             marquee: true,
             album_colour: true,
+            theme_windows: false,
+            sync_windows_theme: false,
         }
     }
 }
@@ -1254,6 +1262,8 @@ impl Default for SearchCfg {
             start_size: StartSize::Normal,
             pinned: true,
             recent: true,
+            recent_apps: true,
+            phone_link: true,
             places: false,
             all_apps: true,
             apps_as: AppsAs::Grid,
@@ -1384,6 +1394,12 @@ impl Config {
             ai: section(&t, "ai"),
             tools: section(&t, "tools"),
         };
+        if let Some(old) = t.get("search").filter(|v| v.get("apps_as").is_none()).and_then(|v| v.get("all_apps_layout")).and_then(|v| v.as_str()) {
+            c.search.apps_as = if old.eq_ignore_ascii_case("list") { AppsAs::List } else { AppsAs::Grid };
+            if t["search"].get("pinned").is_none() {
+                c.search.pinned = false;
+            }
+        }
         // Up to 0.6 there was one row, and at its end the button for the desktop went to the corner by itself.
         if t.get("bar").is_some_and(|b| b.get("right").is_none()) && c.bar.order.last() == Some(&Island::ShowDesktop) {
             c.bar.put(Island::ShowDesktop, Some(Zone::Right));
@@ -1490,6 +1506,19 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn winx_search_settings_survive_the_upgrade() {
+        let cfg = Config::parse(
+            r#"[search]
+all_apps_layout="list"
+recent_apps=true
+phone_link=false
+"#,
+        );
+        assert_eq!(cfg.search.apps_as, AppsAs::List);
+        assert!(!cfg.search.pinned && cfg.search.recent_apps && !cfg.search.phone_link);
+        assert_eq!(Config::parse(&cfg.text().unwrap()).search, cfg.search);
+    }
     use super::*;
     #[test]
     fn a_reset_touches_only_what_it_names() {

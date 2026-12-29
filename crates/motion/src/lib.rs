@@ -173,37 +173,49 @@ impl Motion {
     }
     /// The pill growing into a panel, an island opening.
     pub fn panel(&self) -> Option<Spring> {
-        self.spring(15.0, 0.78)
+        self.spring(20.0, 0.84)
     }
     /// Shrinking back never overshoots: a bounce on the way out reads as a glitch.
     pub fn retreat(&self) -> Option<Spring> {
-        self.spring(19.0, 1.0)
+        self.spring(26.0, 1.0)
     }
     /// Selection rings, dragged things finding their place, icon magnification.
     pub fn follow(&self) -> Option<Spring> {
-        self.spring(22.0, 0.82)
+        self.spring(28.0, 0.86)
+    }
+    /// Directional transitions between sibling pages and tabs. Always critically damped so text stays sharp.
+    pub fn slide(&self) -> Option<Spring> {
+        self.spring(30.0, 1.0)
     }
     /// One line of a song giving way to the next: slow enough to be seen, done long before the one after it.
     pub fn verse(&self) -> (Option<Spring>, Duration) {
         (self.spring(11.0, 0.85), self.time(240.0))
     }
     pub fn content_in(&self) -> Duration {
-        self.time(150.0)
+        self.time(130.0)
     }
     pub fn content_out(&self) -> Duration {
-        self.time(80.0)
+        self.time(60.0)
+    }
+    /// A small overshoot is visible at the far edge of a large panel.
+    pub fn home_expand(&self) -> Option<Spring> {
+        self.spring(27.0, 0.96)
+    }
+    /// One clock for the Home sections, focus and reflection, including floating Home.
+    pub fn home(&self, opening: bool) -> Duration {
+        self.time(if opening { 230.0 } else { 165.0 })
     }
     pub fn popover(&self) -> Duration {
-        self.time(140.0)
+        self.time(120.0)
     }
     /// Coming over the edge of the screen. `near` is 1 at the pointer and falls to 0 far from it:
     /// what is close swings the most, so the bar looks fullest where the pointer is.
     pub fn emerge(&self, near: f32) -> Option<Spring> {
-        self.spring(23.0 + 4.0 * near, 0.78 - 0.24 * near)
+        self.spring(27.0 + 5.0 * near, 0.80 - 0.22 * near)
     }
     /// Going back over it.
     pub fn sink(&self) -> Option<Spring> {
-        self.spring(18.0, 1.0)
+        self.spring(29.0, 1.0)
     }
     /// The run-up before that: how fast it sets out the other way, as a part of the whole way each second. With the spring it
     /// gets faster, so it goes equally far back at any speed. What is close to the pointer goes further, and nothing where
@@ -213,7 +225,7 @@ impl Motion {
     }
     /// How long that can be seen.
     pub fn sinking(&self) -> Duration {
-        self.time(260.0)
+        self.time(162.0)
     }
     /// When the wave that starts at the pointer gets `far` away from it.
     pub fn wave(&self, far: f32) -> Duration {
@@ -221,35 +233,35 @@ impl Motion {
     }
     /// Something small that was let go, or has just appeared.
     pub fn bounce(&self) -> Option<Spring> {
-        self.spring(25.0, 0.42)
+        self.spring(27.0, 0.45)
     }
     /// What hangs on the pointer swings back.
     pub fn swing(&self) -> Option<Spring> {
-        self.spring(13.0, 0.5)
+        self.spring(15.0, 0.52)
     }
     /// One hop of an icon, from the ground to the ground.
     pub fn hop(&self) -> Duration {
         if self.style == Style::Calm {
             Duration::ZERO
         } else {
-            self.time(520.0)
+            self.time(500.0)
         }
     }
     /// Light spreading from a click.
     pub fn bloom(&self) -> Duration {
-        self.time(420.0)
+        self.time(360.0)
     }
     /// A picture on its way across the screen; not at all for those who like it calm.
     pub fn flight(&self) -> Duration {
         if self.style == Style::Calm {
             Duration::ZERO
         } else {
-            self.time(560.0)
+            self.time(520.0)
         }
     }
     /// Hover and press feedback drawn by the app itself.
     pub fn feedback(&self) -> Option<Spring> {
-        self.spring(32.0, 1.0)
+        self.spring(38.0, 1.0)
     }
 }
 
@@ -333,9 +345,22 @@ mod tests {
     fn reduced_motion_is_instant() {
         let m = Motion { reduced: true, ..Default::default() };
         assert!(m.panel().is_none() && m.content_in().is_zero());
+        assert!(m.home_expand().is_none() && m.home(true).is_zero() && m.home(false).is_zero());
         let mut a = Animated::new(0.0);
         a.go(Instant::now(), 5.0, m.panel());
         assert_eq!(a.value(Instant::now()), 5.0);
+    }
+
+    #[test]
+    fn large_panels_settle_with_the_reveal() {
+        for speed in [Speed::Relaxed, Speed::Normal, Speed::Snappy] {
+            let m = Motion { speed, ..Default::default() };
+            let open = m.home_expand().unwrap();
+            let (width, _) = open.sample(0.0, 0.0, 1.0, m.home(true).as_secs_f32());
+            assert!(width >= 0.99 && open.overshoot() < 0.001);
+            let (left, _) = m.slide().unwrap().sample(1.0, 0.0, 0.0, m.home(false).as_secs_f32());
+            assert!((0.0..0.05).contains(&left));
+        }
     }
 
     #[test]
@@ -351,6 +376,17 @@ mod tests {
         let m = Motion { style: Style::Calm, ..Default::default() };
         assert_eq!(m.panel().unwrap().overshoot(), 0.0);
         assert_eq!(m.emerge(1.0).unwrap().overshoot(), 0.0);
+        assert_eq!(m.slide().unwrap().overshoot(), 0.0);
         assert!(m.hop().is_zero());
+    }
+
+    #[test]
+    fn slide_is_fast_and_critically_damped() {
+        let m = Motion::default();
+        let s = m.slide().unwrap();
+        assert_eq!(s.overshoot(), 0.0);
+        assert!(s.settle(0.05) < 0.2);
+        assert!(m.content_out() < m.content_in());
+        assert!(Motion { reduced: true, ..Default::default() }.slide().is_none());
     }
 }

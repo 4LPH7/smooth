@@ -29,7 +29,7 @@ use smooth_core::usage::{self, Turn};
 use smooth_core::{rect, Rect};
 use smooth_motion::{Motion, Speed, Style};
 use smooth_platform as os;
-use smooth_platform::{audio, badges, keyboard, keys, media, net, notify, power, stats, taskbar, tray, util, vault, wins};
+use smooth_platform::{audio, badges, keyboard, keys, media, net, notify, power, stats, taskbar, theme, tray, util, vault, wins};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -83,6 +83,12 @@ pub enum Tick {
     Lyrics,
     /// A shortcut has rested over another shortcut.
     StartGroup,
+    /// Re-apply Explorer's taskbar state after Explorer restarted.
+    CoverAgain,
+    /// Activate an app or window after hovering over it during a drag.
+    DragActivate,
+    /// Open a cascading submenu after hovering its parent row.
+    SubMenu,
     /// The pointer left a preview.
     Unhover,
     /// Nothing has come of what was started.
@@ -191,6 +197,7 @@ pub struct Unsaved {
     pub stash: bool,
     pub screen: bool,
     pub habits: bool,
+    pub recent: bool,
 }
 
 /// Something is being started. Until its window comes, the keyboard stays where it was, and that may be
@@ -323,6 +330,7 @@ pub struct App {
     pub flipped: Option<(isize, Instant)>,
     pub grab: crate::input::Grab,
     pub focus_tray: bool,
+    pub focus_sub: bool,
     pub focus: Option<(isize, Slot, Place)>,
     /// What the place with the focus is called.
     pub focus_name: String,
@@ -350,6 +358,8 @@ pub struct App {
     visible: bool,
     /// How often the computer was measured since the numbers came into view.
     looks: u32,
+    /// Screen woke from display off, lock, or suspend; rebuild stale surfaces on the next `Display` tick.
+    woke: bool,
     /// The player whose sound moves the bars.
     listening: Option<String>,
     /// Whether the volume of single programs can be seen.
@@ -392,6 +402,10 @@ pub struct App {
     pub sketch: Option<u64>,
     /// What is being dragged into another program.
     pub taking: Option<crate::clips::Taking>,
+    /// Dwell state for activating an app or window preview during an external drag.
+    pub drag_hover: smooth_core::tasks::DragHover,
+    /// Pending submenu `(menu, monitor, parent_row_rect)` waiting on hover dwell.
+    pub sub_pending: Option<(Menu, isize, Rect)>,
     /// Bring what is selected into view after the next painting.
     pub reveal: bool,
     /// One of our own events that was just written down, to scroll to.
@@ -450,6 +464,12 @@ impl App {
         st.screen = store::load(&file(SCREEN));
         st.habits = store::load(&file(HABITS));
         st.contrast = util::contrast();
+        let recent_path = file("recent.json");
+        if recent_path.exists() {
+            st.recent_apps = store::load(&recent_path);
+        } else {
+            st.recent_apps.seed(st.screen.recent_ids());
+        }
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
@@ -517,6 +537,7 @@ impl App {
             flipped: None,
             grab: crate::input::Grab::None,
             focus_tray: false,
+            focus_sub: false,
             focus: None,
             focus_name: String::new(),
             soft: false,
@@ -533,6 +554,7 @@ impl App {
             rooms: taskbar::Rooms::now(),
             visible: true,
             looks: 0,
+            woke: false,
             listening: None,
             mixing: false,
             songs: HashMap::new(),
@@ -557,6 +579,8 @@ impl App {
             banner: Default::default(),
             sketch: None,
             taking: None,
+            drag_hover: smooth_core::tasks::DragHover::default(),
+            sub_pending: None,
             reveal: false,
             written: None,
             apps_at: None,
@@ -1012,8 +1036,19 @@ impl App {
                 }
                 self.after(Tick::Look, self.pause());
             }
-            Tick::Cover => taskbar::cover_again(),
+            Tick::Cover => taskbar::cover(),
+            Tick::CoverAgain => taskbar::cover_again(),
             Tick::Tip => self.show_tip(),
+            Tick::DragActivate => self.drag_activate(),
+            Tick::SubMenu => {
+                if let Some((menu, monitor, row)) = self.sub_pending.take() {
+                    if self.shown.menu.as_ref().is_some_and(|p| p.monitor == monitor) {
+                        self.open_sub(menu, monitor, row);
+                    }
+                } else {
+                    self.close_sub();
+                }
+            }
             Tick::Peek => self.peek_now(),
             Tick::Line => self.dirty |= topic::MEDIA,
             Tick::Lyrics => self.ask_lyrics(),
@@ -1235,6 +1270,11 @@ impl App {
                     self.look();
                     self.restyle();
                     self.wallpaper();
+                } else if !self.run.trial && (self.st.cfg.look.theme_windows || self.st.cfg.look.sync_windows_theme) {
+                    self.sync_window_theme();
+                }
+                if !self.run.trial && self.st.cfg.general.replace_taskbar {
+                    taskbar::ensure_autohide();
                 }
                 self.region();
                 self.look_at_keyboard();
@@ -1243,6 +1283,10 @@ impl App {
             Ev::Display => self.after(Tick::Display, 400),
             Ev::Plugged => self.after(Tick::Drives, 500),
             Ev::Resumed => {
+                self.woke = true;
+                if !self.run.trial && self.st.cfg.general.replace_taskbar {
+                    taskbar::ensure_autohide();
+                }
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
                 for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
@@ -1254,8 +1298,12 @@ impl App {
                 self.refresh_power();
             }
             Ev::Visible(on) => {
+                let was = self.visible;
                 self.screen_time();
                 self.visible = on;
+                if on && !was {
+                    self.woke = true;
+                }
                 self.look_at_keyboard();
                 self.dirty |= topic::CLOCK;
                 if on {
@@ -1309,9 +1357,12 @@ impl App {
                     }
                     self.reserve();
                 }
-                self.after(Tick::Cover, 1500);
+                self.after(Tick::CoverAgain, 1500);
             }
             Ev::Strip => {
+                if !self.run.trial && self.st.cfg.general.replace_taskbar {
+                    taskbar::ensure_autohide();
+                }
                 for s in &mut self.screens {
                     s.check_strip(&self.st);
                 }
@@ -1513,6 +1564,14 @@ impl App {
             self.after(Tick::Hop, time.as_millis() as u64 + 40);
         }
     }
+    /// Record an installed app as recently used unless it is permanently hidden.
+    pub fn note_recent(&mut self, id: &str) {
+        if self.st.app(id).is_some() && self.st.recent_apps.record(id) {
+            self.unsaved.recent = true;
+            self.after(Tick::Save, 5_000);
+            self.dirty |= topic::SEARCH;
+        }
+    }
     /// Another window came to the front.
     fn activated(&mut self) {
         let front = wins::foreground();
@@ -1533,7 +1592,11 @@ impl App {
             self.dirty |= topic::APPS;
         }
         // The time goes to the browser, not to a profile that may be gone tomorrow.
-        self.used.0 = self.st.owner.get(&h).map(|id| self.st.profile(id).map_or(id, |p| &p.app).clone()).unwrap_or_default();
+        let id = self.st.owner.get(&h).map(|id| self.st.profile(id).map_or(id, |p| &p.app).clone()).unwrap_or_default();
+        if self.used.0 != id {
+            self.note_recent(&id);
+            self.used.0 = id;
+        }
     }
 
     fn track(&mut self, t: Option<media::Track>) {
@@ -1685,6 +1748,8 @@ impl App {
                 self.look_at_keyboard();
                 if self.game {
                     self.after(Tick::Windows, 40);
+                } else {
+                    self.after(Tick::Look, 60);
                 }
             }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
@@ -1697,7 +1762,7 @@ impl App {
             }
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
-                if self.bubble.1.window(Instant::now()) {
+                if self.bubble.1.window(Instant::now()).is_some() {
                     self.instead_of_bubble();
                 }
             }
@@ -1825,6 +1890,24 @@ impl App {
             Msg::Recent(v) => {
                 st.recent = v;
                 self.dirty |= topic::SEARCH;
+            }
+            Msg::Phone(p) => {
+                let next_state = p.as_ref().map(|m| &m.state);
+                if st.phone.as_ref() != next_state {
+                    self.dirty |= topic::VIEW;
+                    match p {
+                        Some(m) => {
+                            st.phone_wall = m.wall.map(|px| (Bitmap::new(px.w, px.h, px.bgra), m.tint));
+                            st.phone_icons = m.icons.into_iter().map(|opt| opt.map(|px| Bitmap::new(px.w, px.h, px.bgra))).collect();
+                            st.phone = Some(m.state);
+                        }
+                        None => {
+                            st.phone = None;
+                            st.phone_wall = None;
+                            st.phone_icons.clear();
+                        }
+                    }
+                }
             }
             Msg::Documents(turn, files) => {
                 if jobs::DOCUMENTS.counts(turn) && self.shown.menu.is_some() && !files.is_empty() {
@@ -2017,6 +2100,15 @@ impl App {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
         }
         self.tray_pictures();
+        if !self.run.trial {
+            self.sync_window_theme();
+        }
+    }
+    fn sync_window_theme(&self) {
+        let look = &self.st.cfg.look;
+        let chrome = look.theme_windows.then(|| smooth_core::theme::WindowChrome::from_palette(&self.st.pal));
+        let apps_light = smooth_core::theme::target_apps_light(look.theme, look.sync_windows_theme);
+        theme::apply(chrome, apps_light);
     }
     /// Without transparency in Windows there is nothing to blur, and a contrast theme wants a plain background.
     fn solid(&self) -> bool {
@@ -2090,12 +2182,21 @@ impl App {
             let now = self.monitors();
             now.len() == self.screens.len() && now.iter().zip(&self.screens).all(|(a, b)| *a == b.m)
         };
-        if same {
-            if self.gfx.recover() {
+        let bounds_ok = self.screens.iter().all(|s| {
+            let (bx, by, bw, bh) = s.input_bounds;
+            s.bounds_ok() && win::matches_rect(s.input, s.m.x + bx, s.m.y + by, bw, bh)
+        });
+        if same && bounds_ok {
+            let woke = std::mem::take(&mut self.woke);
+            if self.gfx.recover() || woke {
                 for s in &mut self.screens {
                     s.recover_thumbs();
                 }
                 self.restyle();
+                if woke {
+                    self.wallpaper();
+                    self.look_around();
+                }
             } else {
                 for s in &mut self.screens {
                     s.check_thumbs();
@@ -2104,6 +2205,9 @@ impl App {
             for s in &mut self.screens {
                 s.check_strip(&self.st);
                 s.settle();
+            }
+            if !self.run.trial && self.st.cfg.general.replace_taskbar {
+                taskbar::ensure_autohide();
             }
             return;
         }
@@ -2238,6 +2342,7 @@ impl App {
     fn instead_of_bubble(&mut self) {
         // Whoever leaves the volume keys to Windows wants its bubble, and in a game nothing of ours is in the way.
         if keys::VOLUME.load(Relaxed) && !self.game {
+            wins::note_bubble_taken();
             wins::hide_bubble(self.bubble.0);
             self.volume_shown();
         }
@@ -2253,6 +2358,7 @@ impl App {
         keys::ALT_TAB.store(alt_tab, Relaxed);
         keys::SAME_APP.store(alt_tab && self.st.cfg.switcher.same_app, Relaxed);
         keys::VOLUME.store(on && g.media_keys, Relaxed);
+        wins::HIDE_BUBBLE.store(on && g.media_keys, Relaxed);
         // The list of Windows does the job when ours has nothing to show.
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
@@ -2467,6 +2573,9 @@ impl App {
 
     /// Step aside on screens where something covers everything; respect the Start and switcher preferences in games.
     pub fn look_around(&mut self) {
+        if !self.run.trial && self.st.cfg.general.replace_taskbar {
+            taskbar::cover();
+        }
         let foreground = wins::foreground();
         // Start takes focus from the game. Keep checking the window it will return to.
         let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
@@ -2474,16 +2583,18 @@ impl App {
         let behind = wins::behind_desktop();
         let scaled = wins::scaled();
         self.reached.clear();
+        let desktop = wins::desktop_occlusion();
+        let behind_desktop = |h, m: &util::Monitor| desktop.as_ref().is_some_and(|d| d.hides(h, m));
         for s in &self.screens {
-            let reaches = |w: &wins::Win| wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
+            let reaches = |w: &wins::Win| !behind_desktop(w.hwnd, &s.m) && wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
             if self.st.hide_on(s.m.id) == Hide::Covered && in_sight(&self.st.wins, &behind).any(reaches) {
                 self.reached.push(s.m.id);
             }
             // What is in front on that screen decides, not only what has the keyboard.
-            let top = in_sight(&self.st.wins, &behind).find(|w| w.monitor == s.m.id).map(|w| w.hwnd);
+            let top = in_sight(&self.st.wins, &behind).find(|w| w.monitor == s.m.id && !behind_desktop(w.hwnd, &s.m)).map(|w| w.hwnd);
             if self.xbox
                 || scaled.contains(&s.m.id)
-                || [Some(front).filter(|h| !behind.contains(h)), top].into_iter().flatten().any(|h| wins::fullscreen(h) == Some(s.m.id) && !wins::lies_over(h, s.input))
+                || [Some(front).filter(|h| !behind.contains(h) && !behind_desktop(*h, &s.m)), top].into_iter().flatten().any(|h| wins::fullscreen(h) == Some(s.m.id) && !wins::lies_over(h, s.input))
             {
                 covered.push(s.m.id);
             }
@@ -2691,7 +2802,7 @@ impl App {
             What::Weather | What::Calendar | What::Quick(_) => Island::Status,
             What::Start if floats(&self.st, &what) => Island::Apps,
             What::Windows(_) => Island::Apps,
-            _ => Island::Pill,
+            _ => crate::overlay::panel_owner(&what).unwrap_or(Island::Pill),
         };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
@@ -2789,6 +2900,9 @@ impl App {
                 self.refresh_apps();
                 if self.st.cfg.search.recent {
                     jobs::recent(&self.link);
+                }
+                if self.st.cfg.search.phone_link {
+                    jobs::phone(&self.link);
                 }
             }
             What::Clips => self.open_clips(),
@@ -2917,7 +3031,27 @@ impl App {
         self.st.wifi_show = false;
         self.st.drafts.remove(&Field::WifiPassword);
     }
+    pub fn close_sub(&mut self) {
+        self.sub_pending = None;
+        self.cancel(Tick::SubMenu);
+        self.focus_sub = false;
+        let active = self.st.active_sub.take();
+        if self.shown.sub.take().is_some() || active.is_some() {
+            self.dirty |= topic::VIEW;
+        }
+    }
+    pub fn open_sub(&mut self, menu: Menu, monitor: isize, row: Rect) {
+        self.sub_pending = None;
+        self.cancel(Tick::SubMenu);
+        if self.shown.sub.as_ref().is_some_and(|p| p.what == What::Menu(menu.clone()) && p.monitor == monitor) {
+            return;
+        }
+        self.st.active_sub = Some(menu.clone());
+        self.shown.sub = Some(Panel { what: What::Menu(menu), monitor, from: row });
+        self.dirty |= topic::VIEW;
+    }
     pub fn close_menu(&mut self) {
+        self.close_sub();
         if self.shown.menu.take().is_some() {
             self.show_focus(None);
             self.dirty |= topic::VIEW;
@@ -2932,6 +3066,7 @@ impl App {
         }
     }
     pub fn open_menu(&mut self, what: What, monitor: isize, x: f32, y: f32) {
+        self.close_sub();
         self.clear_tray_menu();
         // What was asked for another menu does not belong into this one.
         jobs::DOCUMENTS.next();
@@ -3672,6 +3807,9 @@ impl App {
         if u.habits {
             ok &= to.save(file(HABITS), &st.habits).is_ok();
         }
+        if u.recent {
+            ok &= store::save(&file("recent.json"), &st.recent_apps).is_ok();
+        }
         if !ok {
             // The disk may be full or busy; what is not written yet is not forgotten.
             self.unsaved = u;
@@ -3714,6 +3852,7 @@ impl App {
         smooth_platform::indicator::stop();
         self.tray_hover.end();
         self.screens.clear();
+        theme::give_back(Duration::from_secs(2));
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
             self.rooms.clone().follow_soon();
