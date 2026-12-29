@@ -441,26 +441,10 @@ fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
     p.fill(rect(r.x - 1.5, r.y + 1.5, r.w + 3.0, r.h + 2.5), radius + 1.5, Color::BLACK.alpha(if dark { 0.18 } else { 0.07 }));
 
     // Refined dual-stop Liquid Glass body tint matching `smooth-compose`.
-    let (t0, t1) = if dark {
-        (st.pal.tint.0.alpha((st.pal.tint.0.a - 0.05).max(0.30)), st.pal.tint.1.alpha((st.pal.tint.1.a - 0.02).clamp(0.34, 0.96)))
-    } else {
-        (st.pal.tint.0.alpha((st.pal.tint.0.a - 0.04).max(0.55)), st.pal.tint.1.alpha((st.pal.tint.1.a - 0.03).clamp(0.60, 0.96)))
-    };
+    let (t0, t1) = smooth_compose::glass::body_tint(&st.pal);
     p.fill_gradient(r, radius, &[(0.0, t0), (1.0, t1)], false);
 
-    // Curved upper meniscus dome gloss + whisper bottom caustic bounce.
-    let dome: &[(f32, Color)] = if dark {
-        &[
-            (0.0, Color::WHITE.alpha(0.095)),
-            (0.14, Color::WHITE.alpha(0.035)),
-            (0.42, Color::WHITE.alpha(0.0)),
-            (0.86, Color::WHITE.alpha(0.0)),
-            (1.0, st.pal.accent.mix(Color::WHITE, 0.55).alpha(0.042)),
-        ]
-    } else {
-        &[(0.0, Color::WHITE.alpha(0.42)), (0.18, Color::WHITE.alpha(0.14)), (0.46, Color::WHITE.alpha(0.0)), (0.88, Color::WHITE.alpha(0.0)), (1.0, Color::WHITE.alpha(0.16))]
-    };
-    p.fill_gradient(r, radius, dome, false);
+    p.fill_gradient(r, radius, &smooth_compose::glass::reflections(&st.pal), false);
 
     // Molten inner chromatic bevel kissing the outer specular rim (no double-line gap).
     let (cool, warm) = (rgb(0xa8dcff), st.pal.accent.mix(rgb(0xffd0e0), 0.45));

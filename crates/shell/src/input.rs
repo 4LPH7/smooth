@@ -247,14 +247,17 @@ impl App {
         let win = self.screens[n].input;
         let hit = at.and_then(|(x, y)| self.screens[n].hit(&self.st, x, y)).filter(|(s, _)| self.shown.menu.is_none() || matches!(*s, Slot::Menu | Slot::SubMenu)).map(|(s, p)| (win, s, p));
         self.pointer = at.map(|(x, y)| (win, x, y));
-        let over_apps = matches!(hit, Some((_, Slot::Bar(Island::Apps), _)));
+        if let (Some((_, slot, _)), Some((x, _))) = (hit, at) {
+            self.screens[n].glint(self.motion, slot, at);
+            if slot == Slot::Bar(Island::Apps) {
+                if self.hover.is_some_and(|(w, s, _)| (w, s) == (win, slot)) {
+                    self.screens[n].lens_to(x);
+                } else {
+                    self.screens[n].magnify(Some(x), self.motion);
+                }
+            }
+        }
         if hit == self.hover {
-            if let (true, Some((x, _))) = (over_apps, at) {
-                self.screens[n].lens_to(x);
-            }
-            if let (Some((_, slot, _)), Some((x, y))) = (hit, at) {
-                self.screens[n].glint(self.motion, slot, Some((x, y)));
-            }
             return hit;
         }
         let was = std::mem::replace(&mut self.hover, hit);
@@ -273,14 +276,8 @@ impl App {
         }
         if let Some((_, slot, place)) = hit {
             let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.hover(cx, place));
-            if let Some((x, y)) = at {
-                self.screens[n].glint(self.motion, slot, Some((x, y)));
-            }
             if let (Slot::Bar(i), true) = (slot, was.is_none_or(|w| (w.0, w.1) != (win, slot))) {
                 self.screens[n].lift(&self.st, i, true, self.motion);
-            }
-            if over_apps && !matches!(was, Some((w, Slot::Bar(Island::Apps), _)) if w == win) {
-                self.screens[n].magnify(at.map(|a| a.0), self.motion);
             }
         }
         if self.shown.menu.is_some() {
@@ -298,8 +295,13 @@ impl App {
                                 self.cancel(Tick::SubMenu);
                             } else {
                                 self.sub_pending = Some((m, monitor, row));
-                                self.after(Tick::SubMenu, 110);
+                                self.later(Tick::SubMenu, 110);
                             }
+                        }
+                        // Crossing another row diagonally should not close the target.
+                        None if self.shown.sub.is_some() => {
+                            self.sub_pending = None;
+                            self.later(Tick::SubMenu, 180);
                         }
                         None => self.close_sub(),
                     }
@@ -853,9 +855,16 @@ impl App {
         let menu = self.shown.menu.is_some();
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
-            VK_ESCAPE if self.shown.sub.is_some() => return self.close_sub(),
+            VK_ESCAPE | VK_LEFT if self.shown.sub.is_some() => {
+                let parent = self.front().and_then(|(n, _)| {
+                    let s = self.screens[n].surface(Slot::Menu)?;
+                    let place = s.page.order().into_iter().find(|&p| matches!(s.page.spot(p).map(|s| &s.act), Some(Act::SubMenu(m)) if Some(m) == self.st.active_sub.as_ref()))?;
+                    Some((self.screens[n].input, Slot::Menu, place))
+                });
+                self.close_sub();
+                return self.show_focus(parent);
+            }
             VK_ESCAPE if menu => return self.close_menu(),
-            VK_LEFT if self.shown.sub.is_some() => return self.close_sub(),
             VK_RIGHT if menu && self.shown.sub.is_none() => {
                 if let Some((w, slot, place)) = self.focus.filter(|f| f.1 == Slot::Menu) {
                     if let Some(n) = self.index(w) {
@@ -865,6 +874,7 @@ impl App {
                         });
                         if let Some((m, monitor, row)) = found {
                             self.open_sub(m, monitor, row);
+                            self.focus_sub = true;
                             return;
                         }
                     }
@@ -949,9 +959,9 @@ impl App {
     }
     /// The surface that has the keyboard.
     pub fn front(&self) -> Option<(usize, Slot)> {
-        let p = self.shown.menu.as_ref().or(self.shown.panel.as_ref())?;
+        let p = self.shown.sub.as_ref().or(self.shown.menu.as_ref()).or(self.shown.panel.as_ref())?;
         let n = self.screens.iter().position(|s| s.m.id == p.monitor)?;
-        let slot = [Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
+        let slot = [Slot::SubMenu, Slot::Menu, Slot::Sheet, Slot::Pop].into_iter().find(|s| self.screens[n].surface(*s).is_some());
         Some((n, slot.or_else(|| crate::overlay::grows_from(&self.st, &p.what).map(Slot::Bar))?))
     }
     /// Move the focus along the reading order.
@@ -1036,6 +1046,7 @@ impl App {
         let Some((s, r)) = self.screens[n].spot(slot, p).map(|(s, r)| (s.clone(), r)) else { return };
         // Shift+F10 opens the normal menu, never the Shift+right click action (End task).
         let act = if menu { s.alt } else { s.act };
+        self.focus_sub = slot == Slot::Menu && matches!(act, Act::SubMenu(_));
         let (x, y) = if matches!(act, Act::Tray(_) | Act::TrayMenu(_)) { r.center_point() } else { (r.x, r.bottom()) };
         self.act(act, At { monitor: self.screens[n].m.id, slot, from: r, x, y });
     }
@@ -1062,7 +1073,9 @@ impl App {
         if self.hover.is_some_and(|h| swapped.contains(&(h.0, h.1))) {
             self.hover = None;
         }
-        if std::mem::take(&mut self.focus_tray) && self.panel() == Some(&What::Quick(Quick::Main)) && self.shown.menu.is_none() {
+        if std::mem::take(&mut self.focus_sub) && self.shown.sub.is_some() {
+            self.step(1);
+        } else if std::mem::take(&mut self.focus_tray) && self.panel() == Some(&What::Quick(Quick::Main)) && self.shown.menu.is_none() {
             if let Some((n, slot)) = self.front() {
                 let p = self.screens[n].surface(slot).and_then(|s| first_tray(s.page.order().into_iter().filter_map(|p| Some((p, &s.page.spot(p)?.act)))));
                 if let Some(p) = p {
@@ -1231,6 +1244,7 @@ impl App {
                     if moved {
                         let row = row_for(self, &Menu::SystemMore);
                         self.open_sub(Menu::SystemMore, monitor, row);
+                        self.focus_sub = true;
                         return true;
                     }
                 }
@@ -1243,6 +1257,7 @@ impl App {
                     if !is_sub {
                         let row = row_for(self, &sub_m);
                         self.open_sub(sub_m, monitor, row);
+                        self.focus_sub = true;
                     }
                     return true;
                 }

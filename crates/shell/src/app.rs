@@ -190,6 +190,7 @@ pub struct App {
     pub turned: i32,
     pub grab: crate::input::Grab,
     pub focus_tray: bool,
+    pub focus_sub: bool,
     pub focus: Option<(isize, Slot, Place)>,
     /// What the place with the focus is called.
     pub focus_name: String,
@@ -319,6 +320,7 @@ impl App {
             turned: 0,
             grab: crate::input::Grab::None,
             focus_tray: false,
+            focus_sub: false,
             focus: None,
             focus_name: String::new(),
             soft: false,
@@ -641,6 +643,8 @@ impl App {
                     if self.shown.menu.as_ref().is_some_and(|p| p.monitor == monitor) {
                         self.open_sub(menu, monitor, row);
                     }
+                } else {
+                    self.close_sub();
                 }
             }
             Tick::Unhover => {
@@ -1780,13 +1784,15 @@ impl App {
         let island = match &what {
             What::Widget(i) => *i,
             What::Weather | What::Quick(_) => Island::Status,
-            What::Start if self.st.cfg.bar.floating_panels => Island::Apps,
             What::Windows(_) => Island::Apps,
-            _ => Island::Pill,
+            _ => crate::overlay::panel_owner(&what).unwrap_or(Island::Pill),
         };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
-            if !self.st.cfg.bar.floating_panels || crate::overlay::panel_owner(&what).is_none() {
+            if let Some(p) = self.shown.panel.as_ref().filter(|p| p.monitor == monitor && matches!((&p.what, &what), (What::Quick(_), What::Quick(_)))) {
+                return Some(p.from);
+            }
+            if crate::overlay::panel_owner(&what).is_none() {
                 return s.island(island).or_else(|| s.island(Island::Pill));
             }
             // Keyboard shortcuts and deeper Quick settings pages use the same button as a click.
@@ -1942,7 +1948,9 @@ impl App {
     pub fn close_sub(&mut self) {
         self.sub_pending = None;
         self.cancel(Tick::SubMenu);
-        if self.shown.sub.take().is_some() || self.st.active_sub.take().is_some() {
+        self.focus_sub = false;
+        let active = self.st.active_sub.take();
+        if self.shown.sub.take().is_some() || active.is_some() {
             self.dirty |= topic::VIEW;
         }
     }

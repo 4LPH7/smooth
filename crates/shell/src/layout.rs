@@ -76,6 +76,15 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     placed.into_iter().map(place).collect()
 }
 
+/// Start a round drop just outside the bar, aligned with the pressed control.
+pub fn droplet(st: &State, ctx: Ctx, from: Rect) -> Rect {
+    let diameter = 26.0;
+    let x = (from.cx() - diameter / 2.0).clamp(MARGIN, (ctx.w - MARGIN - diameter).max(MARGIN));
+    let inset = MARGIN + bar::pill_height(st) + 2.0;
+    let y = if st.cfg.bar.edge == Edge::Bottom { ctx.h - inset - diameter } else { inset };
+    rect(x, y, diameter, diameter)
+}
+
 /// Keep the whole row clear, even when a notification makes the pill taller.
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
@@ -107,7 +116,10 @@ pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
 pub fn beside(ctx: Ctx, parent: Rect, row: Rect, s: (f32, f32)) -> Rect {
     let right = parent.right() + 4.0;
     let x = if right + s.0 <= ctx.w - MARGIN { right } else { (parent.x - 4.0 - s.0).max(MARGIN) };
-    let y = (row.y - 7.0).clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN));
+    // Keep the cascade within the parent when it fits, clear of the bar.
+    let top = parent.y.min(parent.bottom() - s.1);
+    let bottom = parent.y.max(parent.bottom() - s.1);
+    let y = (row.y - 7.0).clamp(top, bottom).clamp(MARGIN, (ctx.h - s.1 - MARGIN).max(MARGIN));
     rect(x, y, s.0, s.1)
 }
 pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
@@ -179,6 +191,10 @@ mod tests {
                 st.cfg.bar.edge = edge;
                 let row = islands(&st, &sh, &mut ctx, None);
                 for (_, from) in &row {
+                    let seed = droplet(&st, ctx, *from);
+                    assert_eq!(seed.w, seed.h);
+                    assert!((seed.cx() - from.cx()).abs() < 0.01);
+                    assert!(seed.bottom() <= from.y || seed.y >= from.bottom());
                     for size in [(640.0, 740.0), (800.0, 478.0), (384.0, 500.0)] {
                         let r = popover(&st, ctx, *from, size);
                         assert!(r.x >= MARGIN && r.right() <= w - MARGIN && r.y >= MARGIN && r.bottom() <= h - MARGIN, "{r:?} on {w}x{h}");
@@ -268,9 +284,12 @@ mod tests {
         let (ctx, _) = screen(800.0, 600.0);
         let r = beside(ctx, rect(40.0, 200.0, 220.0, 340.0), rect(47.0, 440.0, 206.0, 34.0), (200.0, 220.0));
         assert_eq!(r.x, 264.0);
-        assert!(r.bottom() <= ctx.h - MARGIN);
+        assert_eq!(r.bottom(), 540.0);
         let flipped = beside(ctx, rect(560.0, 200.0, 220.0, 340.0), rect(567.0, 440.0, 206.0, 34.0), (200.0, 220.0));
         assert_eq!(flipped.x, 356.0);
+        assert_eq!(flipped.bottom(), 540.0);
+        let upper = beside(ctx, rect(40.0, 60.0, 220.0, 340.0), rect(47.0, 67.0, 206.0, 34.0), (200.0, 220.0));
+        assert_eq!(upper.y, 60.0);
     }
     #[test]
     fn panels_and_menus_stay_on_the_screen() {

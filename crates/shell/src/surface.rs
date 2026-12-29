@@ -66,8 +66,6 @@ struct Body {
     caret: Option<Caret>,
     /// Multi-band exponential progressive blur veils at top/bottom scroll edges.
     _edge_blur: Option<ProgressiveBlur>,
-    /// Brief perspective blur veil clearing on tab/list swaps.
-    swap_blur: Option<BlurVeil>,
     thumb: SpriteVisual,
     area: Rect,
     total: f32,
@@ -99,19 +97,12 @@ impl Body {
         } else {
             None
         };
-        let swap_blur = if !solid {
-            BlurVeil::new(cx.gfx, (a.w, a.h), 7.5).ok().inspect(|bv| {
-                let _ = clip.Children().and_then(|kids| kids.InsertAtTop(&bv.visual));
-            })
-        } else {
-            None
-        };
         let thumb = c.CreateSpriteVisual()?;
         thumb.SetBrush(&c.CreateColorBrushWithColor(smooth_compose::glass::ui_color(cx.st.pal.faint))?)?;
         thumb.SetOpacity(0.0)?;
         clip.Children()?.InsertAtTop(&thumb)?;
         host.Children()?.InsertAtTop(&clip)?;
-        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, _edge_blur: edge_blur, swap_blur, thumb, area, total, scroll: 0.0, out: Out::default() })
+        Ok(Body { clip, scroller, strips: BTreeMap::new(), hover, ring: None, focus: None, caret: None, _edge_blur: edge_blur, thumb, area, total, scroll: 0.0, out: Out::default() })
     }
     fn paint(&mut self, cx: &Cx, w: &What, again: bool) -> Result<()> {
         let k = cx.scale;
@@ -268,6 +259,13 @@ fn shift_offset(s: views::Shift, hx: f32, hy: f32) -> (f32, f32) {
     }
 }
 
+/// Work in page coordinates so adding a section never pushes the last fade past removal.
+fn band_timing(total: Duration, h: f32, top: f32, bottom: f32, bar_below: bool, opening: bool) -> (Duration, Duration) {
+    let distance = if bar_below == opening { h - bottom } else { top };
+    let stagger = total.mul_f32(if opening { 0.32 } else { 0.40 });
+    (stagger.mul_f32((distance / h.max(1.0)).clamp(0.0, 1.0)), total - stagger)
+}
+
 /// One content of the glass. Another panel is a new page fading/gliding in; another list under the
 /// same chrome keeps this page and slides/cross-fades only the list.
 pub struct Page {
@@ -405,58 +403,44 @@ impl Page {
         self.bands_host.SetIsVisible(true)
     }
 
-    /// Cascade bands in from the anchor edge (`from_bottom == true` -> bottom to top) with
-    /// subtle perspective scale-up and smooth opacity dissolve.
-    pub fn cascade_in(&self, cx: &Cx, from_bottom: bool) -> Result<()> {
-        if self.bands.is_empty() || cx.motion.reduced {
-            return Ok(());
+    /// Follow the glass edge, with slightly more travel for sections further from the bar.
+    pub fn cascade(&self, cx: &Cx, glass: &Glass, opening: bool) -> Result<()> {
+        let total = cx.motion.home(opening);
+        let bottom = glass.anchor().1 >= 0.5;
+        // The page still dissolves on devices without backdrop effects.
+        let _ = glass.sweep(opening, total);
+        if total.is_zero() {
+            return if opening { Ok(()) } else { self.leave(total, None, (0.0, 0.0)) };
         }
-        let n = self.bands.len();
-        let step_ms = if cx.motion.style == smooth_motion::Style::Calm { 20.0 } else { 32.0 };
-        let speed = match cx.motion.speed {
-            smooth_motion::Speed::Relaxed => 1.38,
-            smooth_motion::Speed::Normal => 1.0,
-            smooth_motion::Speed::Snappy => 0.72,
-        };
-        let stagger = Duration::from_secs_f32(step_ms * speed / 1000.0);
-        let fade_time = cx.motion.content_in().mul_f32(1.25);
-        let dy = if from_bottom { 18.0 } else { -18.0 } * cx.scale;
-        let spring = cx.motion.panel().or_else(|| cx.motion.slide());
-        for order in 0..n {
-            let idx = if from_bottom { n - 1 - order } else { order };
-            let (cv, _, y0, y1) = &self.bands[idx];
-            let cy = ((*y0 + *y1) * 0.5 * cx.scale).round();
-            cv.SetCenterPoint(Vector3 { X: self.size.w * 0.5, Y: cy, Z: 0.0 })?;
-            let delay = stagger.mul_f32(order as f32);
-            go(cv, h!("Offset.Y"), Some(dy), 0.0, spring, delay)?;
-            scale(cv, Some(0.978), 1.0, spring, delay)?;
-            fade(cv, Some(0.0), 1.0, fade_time, delay)?;
+        if opening {
+            glass.reveal_content(if self.bands.is_empty() { &self.root } else { &self.bands_host })?;
+        }
+        let direction = if bottom { 1.0 } else { -1.0 };
+        let amplitude = if cx.motion.style == smooth_motion::Style::Calm { 0.45 } else { 1.0 };
+        let h = self.size.h / cx.scale;
+        for (cv, _, y0, y1) in &self.bands {
+            let (delay, duration) = band_timing(total, h, *y0, *y1, bottom, opening);
+            let distance = if bottom { h - y1 } else { *y0 };
+            let depth = (distance / h).clamp(0.0, 1.0);
+            // Let each section settle with its fade, without a trailing spring.
+            let dy = direction * (5.0 + 9.0 * depth) * amplitude * cx.scale;
+            let visual: Visual = cv.cast()?;
+            if opening {
+                smooth_compose::glass::tween(&visual, h!("Offset.Y"), Some(dy), 0.0, duration, delay)?;
+                fade(cv, Some(0.0), 1.0, duration, delay)?;
+            } else {
+                smooth_compose::glass::tween(&visual, h!("Offset.Y"), None, dy, duration, delay)?;
+                fade(cv, None, 0.0, duration, delay)?;
+            }
+        }
+        if !opening {
+            fade(&self.above, None, 0.0, total, Duration::ZERO)?;
+            // Hover and focus frames are siblings of the bands.
+            for f in [&self.hover, &self.focus, &self.ring].into_iter().flatten() {
+                f.hide(cx.motion.content_out())?;
+            }
         }
         Ok(())
-    }
-
-    /// Reverse cascading dissolve when closing a banded page back toward its anchor edge.
-    pub fn leave_cascade(&self, cx: &Cx, from_bottom: bool, total: Duration) -> Result<()> {
-        if self.bands.is_empty() || cx.motion.reduced || total.is_zero() {
-            return self.leave(total, cx.motion.slide(), (0.0, 0.0));
-        }
-        let n = self.bands.len();
-        let delay_step = total.mul_f32(0.09);
-        let each = total.mul_f32(0.72);
-        let dy = if from_bottom { 12.0 } else { -12.0 } * cx.scale;
-        let spring = cx.motion.retreat();
-        for order in 0..n {
-            // Top section dissolves first into the bottom Pill (mirror when Edge::Top).
-            let idx = if from_bottom { order } else { n - 1 - order };
-            let (cv, _, y0, y1) = &self.bands[idx];
-            let cy = ((*y0 + *y1) * 0.5 * cx.scale).round();
-            cv.SetCenterPoint(Vector3 { X: self.size.w * 0.5, Y: cy, Z: 0.0 })?;
-            let delay = delay_step.mul_f32(order as f32);
-            go(cv, h!("Offset.Y"), None, dy, spring, delay)?;
-            scale(cv, None, 0.98, spring, delay)?;
-            fade(cv, None, 0.0, each, delay)?;
-        }
-        fade(&self.above, None, 0.0, each, Duration::ZERO)
     }
 
     /// The list that was there fades out and drifts slightly opposite the incoming direction, then goes.
@@ -512,8 +496,13 @@ impl Page {
                         b.scroll = 0.0;
                         let delay = cx.motion.content_out().mul_f32(0.45);
                         fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), delay)?;
-                        if let Some(bv) = &b.swap_blur {
-                            let _ = bv.clear(7.5, cx.motion.content_in().mul_f32(1.35));
+                        if !self.solid && !cx.motion.reduced {
+                            let a = px(area, k);
+                            let sigma = 5.0 * k;
+                            if let Ok(veil) = BlurVeil::new(cx.gfx, (a.w, a.h), sigma) {
+                                b.clip.Children()?.InsertBelow(&veil.visual, &b.thumb)?;
+                                let _ = veil.clear(sigma, cx.motion.content_in().mul_f32(1.35));
+                            }
                         }
                         // Animate `scroller` inside clipped `b.clip` so rows never bleed over headings
                         // and `soft_edges` / `ProgressiveBlur` track automatically.
@@ -1013,12 +1002,25 @@ impl Surface {
             glass.over()?;
         }
         glass.style(style, &cx.st.pal)?;
+        Self::with_glass(cx, style, glass, what, r, anchor)
+    }
+    pub fn with_glass(cx: &Cx, style: &GlassStyle, glass: Glass, what: &What, r: Rect, anchor: (f32, f32)) -> Result<Surface> {
         glass.set_anchor(anchor.0, anchor.1)?;
         let solid = matches!(style.backdrop, smooth_compose::Backdrop::Solid);
         let mut s = Surface { what: what.clone(), key: views::key(cx.st, what), swapped: false, page: Page::new(cx, &glass, solid)?, glass, old: vec![], solid, rect: r };
-        s.glass.move_to(s.shape(cx, r), None)?;
+        // Retarget a closing lens directly, preserving its velocity.
+        let spring = if s.glass.leaving() { cx.motion.home_expand() } else { None };
+        s.glass.move_to(s.shape(cx, r), spring)?;
         s.page.paint(cx, &s.glass, what, r, None)?;
         Ok(s)
+    }
+    /// Keep only the optical layers. Never retain old controls or their pixels.
+    pub fn into_glass(self) -> Glass {
+        self.page.remove(&self.glass);
+        for (page, _) in self.old {
+            page.remove(&self.glass);
+        }
+        self.glass
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
         Shape { rect: px(r, cx.scale), radius: views::radius(&self.what, r.h) * cx.scale }
@@ -1054,19 +1056,17 @@ impl Surface {
                 next.ring = Some(f);
             }
             next.paint(cx, &self.glass, what, r, None)?;
-            let from_bottom = self.glass.anchor().1 >= 0.5;
             let entering_banded = !next.bands.is_empty();
             let leaving_banded = !self.page.bands.is_empty();
             let (base_out, into, slide) = (cx.motion.content_out(), cx.motion.content_in(), cx.motion.slide());
-            let out = if leaving_banded { base_out.mul_f32(2.0) } else { base_out };
+            let out = if leaving_banded { cx.motion.home(false) } else { base_out };
             let (dx, dy) = shift_offset(shift, 20.0 * cx.scale, 14.0 * cx.scale);
             let (out_dx, out_dy) = shift_offset(shift, -10.0 * cx.scale, -8.0 * cx.scale);
             if !into.is_zero() {
                 let (ax, ay) = self.glass.anchor();
                 let delay = out.mul_f32(0.45);
                 if entering_banded {
-                    next.cascade_in(cx, from_bottom)?;
-                    let _ = self.glass.sweep(from_bottom, true, into.mul_f32(2.1));
+                    next.cascade(cx, &self.glass, true)?;
                 } else {
                     for v in [&next.root, &next.above] {
                         fade(v, Some(0.0), 1.0, into, delay)?;
@@ -1088,14 +1088,11 @@ impl Surface {
                             zoom(v, Some(0.985), 1.0, into)?;
                         }
                     }
-                    if leaving_banded {
-                        let _ = self.glass.sweep(from_bottom, false, out.mul_f32(1.45));
-                    }
                 }
             }
             let was = std::mem::replace(&mut self.page, next);
             if leaving_banded {
-                was.leave_cascade(cx, from_bottom, out)?;
+                was.cascade(cx, &self.glass, false)?;
             } else {
                 was.leave(out, slide, (out_dx, out_dy))?;
             }
@@ -1142,6 +1139,24 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn home_resolves_from_the_bar_and_dissolves_back_before_removal() {
+        for opening in [true, false] {
+            let total = Motion::default().home(opening);
+            let bands = [(0., 67.), (67., 195.), (195., 251.), (251., 487.), (487., 680.)];
+            let timing = bands.map(|(a, b)| {
+                let t = band_timing(total, 680., a, b, true, opening);
+                assert_eq!(t, band_timing(total, 680., 680. - b, 680. - a, false, opening));
+                assert!(t.0 + t.1 <= total);
+                t.0
+            });
+            assert_eq!(timing[if opening { 4 } else { 0 }], Duration::ZERO);
+            assert!(timing.windows(2).all(|pair| if opening { pair[0] > pair[1] } else { pair[0] < pair[1] }));
+            let reduced = Motion { reduced: true, ..Motion::default() };
+            assert_eq!(band_timing(reduced.home(opening), 68., 0., 68., true, opening), (Duration::ZERO, Duration::ZERO));
+        }
+    }
+
     #[test]
     fn strips_meet_without_sharing_a_pixel() {
         for screen in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 3.0] {

@@ -38,6 +38,10 @@ fn agenda_height(st: &State) -> f32 {
     }
 }
 
+fn calendar_height(st: &State) -> f32 {
+    32.0 + 20.0 + weeks(st) as f32 * 42.0 + 6.0 + agenda_height(st) + 8.0 + 36.0
+}
+
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let h = &st.cfg.home;
     let mut y = PAD + 46.0 + 10.0;
@@ -51,7 +55,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         y += 44.0 + LIST + 6.0 + 10.0;
     }
     if h.calendar {
-        y += 32.0 + 20.0 + weeks(st) as f32 * 42.0 + 6.0 + agenda_height(st) + 8.0 + 36.0 + PAD;
+        y += calendar_height(st) + PAD;
     }
     (W, y.min(ctx.h - 24.0))
 }
@@ -113,7 +117,9 @@ pub fn draw(ui: &mut Ui) {
     }
     if let Some(on) = tab(st) {
         // Unified Control Center-style container for segments and rows.
-        let group = a.cut_top(44.0 + LIST + 6.0);
+        // Give the calendar its space before sizing the scrollable list.
+        let list_h = if h.calendar { (a.h - calendar_height(st) - 60.0).clamp(120.0, LIST) } else { LIST };
+        let group = a.cut_top(44.0 + list_h + 6.0);
         glass_card(ui, group, 16.0, 0.14, 0.50);
         let mut gi = group;
         let seg_row = gi.cut_top(40.0).inset(5.0, 4.0);
@@ -131,7 +137,7 @@ pub fn draw(ui: &mut Ui) {
         ui.segments(seg_row, &items);
         ui.p.fill(rect(gi.x + 12.0, gi.y, gi.w - 24.0, 1.0), 0.0, c.line);
         gi.cut_top(4.0);
-        let mut list = gi.cut_top(LIST).inset(4.0, 0.0);
+        let mut list = gi.cut_top(list_h).inset(4.0, 0.0);
         a.cut_top(10.0);
         if on == Tab::Todo {
             ui.field(list.cut_bottom(34.0).inset(2.0, 0.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 12.5);
@@ -195,7 +201,8 @@ fn media(ui: &mut Ui, r: Rect) {
         true,
     );
     let mut a = r.inset(12.0, 12.0);
-    let cover = a.cut_left(94.0);
+    let mut seek = a.cut_bottom(20.0);
+    let cover = a.cut_left(74.0);
     match &st.cover {
         Some(k) => {
             ui.p.image(&k.1, cover, 13.0, 1.0);
@@ -227,7 +234,6 @@ fn media(ui: &mut Ui, r: Rect) {
     }
     // Dedicated scrubber row with timestamps flanking the bar.
     let now = t.now();
-    let mut seek = a.cut_top(20.0);
     if t.duration > 0.0 {
         let tw = 34.0;
         ui.text(&countdown(now as i64), seek.cut_left(tw), 11.0, 400, c.dim);
@@ -418,8 +424,8 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     let today = st.today();
     let mut head = a.cut_top(32.0);
     let step = |n: i64| Act::Day(if st.month { st.day.add_months(n as i32) } else { st.day.add(n * 7) });
-    ui.icon_button(head.cut_right(28.0).center(26.0, 26.0), g::RIGHT, tr("Later"), step(1));
-    ui.icon_button(head.cut_right(28.0).center(26.0, 26.0), g::LEFT, tr("Earlier"), step(-1));
+    ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::RIGHT, tr("Later"), step(1));
+    ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::LEFT, tr("Earlier"), step(-1));
     if st.day != today {
         ui.button(head.cut_right(66.0).inset(2.0, 2.0), None, tr("Today"), Kind::Normal, Act::Day(today));
     }
@@ -433,13 +439,15 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     let first = if st.month { smooth_core::date::Date::new(st.day.y, st.day.m, 1) } else { st.day }.week_start(monday);
     let names = a.cut_top(20.0).columns(7, 4.0);
     for (i, r) in names.into_iter().enumerate() {
-        ui.center(weekday_short(first.add(i as i64).weekday()).trim_end_matches('.'), r, 11.0, 400, c.faint);
+        ui.center(weekday_short(first.add(i as i64).weekday()).trim_end_matches('.'), r, 12.0, 400, c.dim);
     }
-    for week in 0..weeks(st) {
-        for (i, r) in a.cut_top(42.0).columns(7, 4.0).into_iter().enumerate() {
+    let count = weeks(st);
+    let row = ((a.h - agenda_height(st) - 50.0) / count as f32).clamp(28.0, 42.0);
+    for week in 0..count {
+        for (i, r) in a.cut_top(row).columns(7, 4.0).into_iter().enumerate() {
             let d = first.add((week * 7 + i) as i64);
             let on = d == st.day;
-            let q = r.center(38.0, 40.0);
+            let q = r.center(38.0, row - 2.0);
             if on {
                 ui.p.fill(q, 12.0, c.accent);
             } else if d == today {

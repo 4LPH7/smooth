@@ -17,6 +17,7 @@ struct Item {
     sub: bool,
 }
 const ROW: f32 = 34.0;
+const HINT: f32 = 12.0;
 const GAP: f32 = 9.0;
 /// Marks a line that only says something.
 const QUESTION: char = ' ';
@@ -290,7 +291,7 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let extra = if v.iter().flatten().any(|i| i.sub) { 18.0 } else { 0.0 };
     let w = v.iter().flatten().map(|i| {
         let base = sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 };
-        let hint = i.hint.map_or(0.0, |h| sh.measure(h, 11.0, 400, None).0 + 22.0);
+        let hint = i.hint.map_or(0.0, |h| sh.measure(h, HINT, 400, None).0 + 22.0);
         base + hint
     });
     let w = w.fold(120.0, f32::max).min(360.0);
@@ -314,10 +315,15 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
             ui.text(&i.label, r.inset(11.0, 0.0), 13.0, 600, c.text);
             continue;
         }
-        if matches!(&i.act, Act::SubMenu(sub_m) if ui.st.active_sub.as_ref() == Some(sub_m)) {
+        let active = matches!(&i.act, Act::SubMenu(sub_m) if ui.st.active_sub.as_ref() == Some(sub_m));
+        if active {
             ui.p.fill(r, 11.0, c.glow);
+            ui.p.fill(rect(r.x + 4.0, r.cy() - 7.0, 2.5, 14.0), 1.25, c.accent);
         }
-        ui.spot(r, &i.label, 11.0, i.act);
+        let spot = ui.spot(r, &i.label, 11.0, i.act);
+        if let Some(h) = i.hint {
+            spot.detail = h.to_owned();
+        }
         let mut q = r.inset(11.0, 0.0);
         let col = if i.bad { c.bad } else { c.text };
         let place = q.cut_left(16.0);
@@ -325,13 +331,14 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
             ui.p.icon(i.glyph, place, 14.0, if i.bad { c.bad } else { c.dim });
         }
         q.cut_left(12.0);
+        let hint = if active { c.text } else { c.dim };
         if i.sub {
-            ui.p.icon(g::RIGHT, q.cut_right(14.0), 10.0, c.faint);
+            ui.p.icon(g::RIGHT, q.cut_right(14.0), 11.0, hint);
             q.cut_right(4.0);
         }
         if let Some(h) = i.hint {
-            let hw = ui.p.measure(h, 11.0, 400) + 4.0;
-            ui.right(h, q.cut_right(hw), 11.0, 400, c.faint);
+            let hw = ui.p.measure(h, HINT, 400) + 4.0;
+            ui.right(h, q.cut_right(hw), HINT, 400, hint);
             q.cut_right(8.0);
         }
         ui.text(&i.label, q, 13.0, 400, col);

@@ -193,6 +193,14 @@ impl Motion {
     pub fn content_out(&self) -> Duration {
         self.time(60.0)
     }
+    /// A small overshoot is visible at the far edge of a large panel.
+    pub fn home_expand(&self) -> Option<Spring> {
+        self.spring(27.0, 0.96)
+    }
+    /// One clock for the Home sections, focus and reflection, including floating Home.
+    pub fn home(&self, opening: bool) -> Duration {
+        self.time(if opening { 230.0 } else { 165.0 })
+    }
     pub fn popover(&self) -> Duration {
         self.time(120.0)
     }
@@ -299,9 +307,22 @@ mod tests {
     fn reduced_motion_is_instant() {
         let m = Motion { reduced: true, ..Default::default() };
         assert!(m.panel().is_none() && m.content_in().is_zero());
+        assert!(m.home_expand().is_none() && m.home(true).is_zero() && m.home(false).is_zero());
         let mut a = Animated::new(0.0);
         a.go(Instant::now(), 5.0, m.panel());
         assert_eq!(a.value(Instant::now()), 5.0);
+    }
+
+    #[test]
+    fn large_panels_settle_with_the_reveal() {
+        for speed in [Speed::Relaxed, Speed::Normal, Speed::Snappy] {
+            let m = Motion { speed, ..Default::default() };
+            let open = m.home_expand().unwrap();
+            let (width, _) = open.sample(0.0, 0.0, 1.0, m.home(true).as_secs_f32());
+            assert!(width >= 0.99 && open.overshoot() < 0.001);
+            let (left, _) = m.slide().unwrap().sample(1.0, 0.0, 0.0, m.home(false).as_secs_f32());
+            assert!((0.0..0.05).contains(&left));
+        }
     }
 
     #[test]
