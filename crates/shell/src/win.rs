@@ -465,7 +465,7 @@ unsafe extern "system" fn listener(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
     }
 }
 /// Hear about windows on a thread of its own. Says whether that works.
-fn listen(host: isize) -> bool {
+pub fn listen(host: isize, post: smooth_platform::Post<crate::touchpad::Swipe>) {
     HEARS.store(host, Ordering::Relaxed);
     let ids = IDS.get();
     let (ready, wait) = std::sync::mpsc::sync_channel(0);
@@ -479,14 +479,26 @@ fn listen(host: isize) -> bool {
         // See `host`.
         let _ = ChangeWindowMessageFilterEx(h, ids[0], MSGFLT_ALLOW, None);
         if RegisterShellHookWindow(h).as_bool() && ready.send(()).is_ok() {
+            let mut pad = crate::touchpad::Pad::register(h);
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                if let Some(pad) = &mut pad {
+                    match msg.message {
+                        WM_INPUT => pad.input(msg.lParam, &post),
+                        WM_INPUT_DEVICE_CHANGE if msg.wParam.0 == GIDC_REMOVAL as usize => pad.disconnect(msg.lParam, &post),
+                        _ => {}
+                    }
+                }
                 DispatchMessageW(&msg);
             }
         }
         let _ = DestroyWindow(h);
     });
-    wait.recv_timeout(std::time::Duration::from_secs(2)).is_ok()
+    if wait.recv_timeout(std::time::Duration::from_secs(2)).is_err() {
+        unsafe {
+            let _ = RegisterShellHookWindow(hwnd(host));
+        }
+    }
 }
 
 /// The window that hears about the system. Never shown.
@@ -494,9 +506,7 @@ pub fn host() -> Result<isize> {
     unsafe {
         let hi = GetModuleHandleW(None)?;
         let h = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, HOST, &home(), WS_POPUP, 0, 0, 0, 0, None, None, Some(hi.into()), None)?;
-        if !listen(id(h)) {
-            let _ = RegisterShellHookWindow(h);
-        }
+
         for what in [GUID_CONSOLE_DISPLAY_STATE, GUID_ACTIVE_POWERSCHEME, GUID_DEVICE_POWER_POLICY_VIDEO_BRIGHTNESS, GUID_POWER_SAVING_STATUS, ENERGY_SAVER] {
             let _ = RegisterPowerSettingNotification(h.into(), &what, DEVICE_NOTIFY_WINDOW_HANDLE);
         }

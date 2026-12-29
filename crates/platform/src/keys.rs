@@ -28,8 +28,10 @@ pub enum Key {
     Sound,
     /// Alt+Tab pressed; true goes backwards.
     Switch(bool),
-    /// Ctrl+Alt+Tab or a discrete touchpad swipe. Stay open on release.
+    /// Open immediately for Ctrl+Alt+Tab or a tracked swipe. Ignore Alt release.
     SwitchPinned(bool),
+    /// Single-step fallback for touchpads with no contact stream.
+    SwipeShortcut(bool),
     /// The same with the key above Tab, for the windows of one app.
     SwitchApp(bool),
     /// Alt released: go to the chosen window.
@@ -346,7 +348,7 @@ impl Machine {
             // for swiping without holding Alt, gated by the same switcher setting.
             if !self.alt && ctrl && !self.shift && matches!(v, VK_F7 | VK_F8) && on.alt_tab && !on.locked {
                 self.kept = true;
-                return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(Key::SwitchPinned(v == VK_F7)) };
+                return Verdict { swallow: true, mask: down && !was, key: (down && !was).then_some(Key::SwipeShortcut(v == VK_F7)) };
             }
             if !self.alt && ctrl && !self.shift && vk == 0x56 && on.win {
                 self.kept = true;
@@ -844,7 +846,7 @@ mod tests {
     }
     #[test]
     fn swipes_step_once_and_taps_reach_the_shell() {
-        for (key, ctrl, want) in [(VK_F7, true, Key::SwitchPinned(true)), (VK_F8, true, Key::SwitchPinned(false)), (VK_S, false, Key::Search), (VK_N, false, Key::Notifications)] {
+        for (key, ctrl, want) in [(VK_F7, true, Key::SwipeShortcut(true)), (VK_F8, true, Key::SwipeShortcut(false)), (VK_S, false, Key::Search), (VK_N, false, Key::Notifications)] {
             let mut m = Machine::default();
             let chord = [ctrl.then_some(VK_LCONTROL), Some(VK_LWIN), Some(key)].into_iter().flatten();
             let keys = chord.clone().map(|k| (k, true)).chain(chord.rev().map(|k| (k, false)));

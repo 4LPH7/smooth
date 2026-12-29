@@ -316,6 +316,7 @@ pub struct App {
     pub opened: Option<((i32, i32), Instant)>,
     /// The screen the windows to choose from were gathered for.
     pub switch_on: isize,
+    pub swiping: bool,
     /// The finger on a touch screen.
     pub finger: Option<crate::input::Touching>,
     /// Where it was last, and when. The pointer stays behind while a finger is used.
@@ -453,6 +454,7 @@ impl App {
         win::register()?;
         let host = win::host()?;
         let (link, rx) = Link::new(host);
+        win::listen(host, link.post(Msg::Swipe));
         let gfx = Gfx::new()?;
         gfx.shared.set_family(&cfg.look.font);
         let mut st = State::new(cfg, look);
@@ -526,6 +528,7 @@ impl App {
             pointer: None,
             last: (0, 0),
             switch_cursor: None,
+            swiping: false,
             opened: None,
             switch_on: 0,
             finger: None,
@@ -1629,6 +1632,7 @@ impl App {
         let st = &mut self.st;
         match m {
             Msg::Key(k) => self.key(k),
+            Msg::Swipe(s) => self.swipe(s),
             Msg::Players(players) => {
                 st.players = players;
                 self.dirty |= topic::PLAYERS;

@@ -18,6 +18,7 @@ mod start;
 mod state;
 mod surface;
 mod take;
+mod touchpad;
 mod ui;
 mod uia;
 mod update;

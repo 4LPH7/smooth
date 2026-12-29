@@ -448,7 +448,7 @@ impl App {
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
         win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
         // Pointing chooses in the switcher only after the cursor has moved.
-        if self.panel() == Some(&What::Switcher) && self.switch_cursor.is_none() {
+        if self.panel() == Some(&What::Switcher) && !self.swiping && self.switch_cursor.is_none() {
             let over = spot.as_ref().and_then(|s| window_of(&s.act));
             if std::mem::replace(&mut self.st.pointed, over) != over {
                 self.dirty |= topic::VIEW;
@@ -1931,6 +1931,13 @@ impl App {
                 self.volume_shown();
             }
             Key::Lock(num, on) => self.hint(g::KEYBOARD, if num { "Num Lock" } else { "Caps Lock" }, if on { tr("On") } else { tr("Off") }),
+            Key::SwipeShortcut(back) => {
+                // The same motion can deliver both raw contacts and a Windows shortcut.
+                if !self.swiping && !crate::touchpad::recent() && self.switch_all.is_empty() {
+                    self.begin_switch(back, false);
+                    self.key(Key::SwitchDone);
+                }
+            }
             Key::Switch(back) | Key::SwitchApp(back) | Key::SwitchPinned(back) => {
                 // Not the list that is left while typing: nothing may match that.
                 if self.switch_all.is_empty() {
@@ -2051,6 +2058,27 @@ impl App {
         let tools = self.st.cfg.tools.clone();
         util::thread("open", move || crate::acts::launch(&tools, &program));
     }
+    pub fn swipe(&mut self, swipe: crate::touchpad::Swipe) {
+        use crate::touchpad::Swipe;
+        match swipe {
+            Swipe::Start(back) if self.switch_all.is_empty() && keys::ALT_TAB.load(Relaxed) && !keys::SWITCHING.load(Relaxed) && !wins::front_is_locked() => {
+                self.key(keys::Key::SwitchPinned(back ^ self.st.rtl));
+                self.swiping = self.panel() == Some(&What::Switcher);
+            }
+            Swipe::Step(dx, dy) if self.swiping => {
+                if dx != 0 {
+                    self.choose(if self.st.rtl { -dx } else { dx } as isize);
+                }
+                if dy != 0 {
+                    self.go_switcher(dy);
+                }
+            }
+            Swipe::Release if self.swiping => self.key(keys::Key::SwitchDone),
+            Swipe::Cancel if self.swiping => self.end_switch(true),
+            _ => {}
+        }
+    }
+
     /// Gather the windows to choose from. `same`: only those of the app in front.
     fn begin_switch(&mut self, back: bool, same: bool) {
         use smooth_core::tasks::{begin, by_use, nearby};
@@ -2094,6 +2122,7 @@ impl App {
         }
     }
     pub fn clear_switch(&mut self) {
+        self.swiping = false;
         self.cancel(Tick::Switcher);
         keys::SWITCHING.store(false, Relaxed);
         self.st.switch.clear();
@@ -2130,7 +2159,7 @@ impl App {
             VK_ESCAPE => return self.end_switch(true),
             VK_LEFT => return self.choose(-1),
             VK_RIGHT => return self.choose(1),
-            VK_UP | VK_DOWN => return self.go_switcher(if k == VK_UP { -1.0 } else { 1.0 }),
+            VK_UP | VK_DOWN => return self.go_switcher(if k == VK_UP { -1 } else { 1 }),
             VK_DELETE => {
                 if let Some(h) = self.st.switch.get(self.st.selected).copied() {
                     self.close_window(h);
@@ -2155,19 +2184,11 @@ impl App {
         }
         self.filter_switcher();
     }
-    /// One row up or down.
-    fn go_switcher(&mut self, dy: f32) {
-        let Some((n, slot)) = self.front() else { return };
-        let Some(s) = self.screens[n].surface(slot) else { return };
-        // The windows come first, in their order; behind them is the button of the one that is pointed at.
-        let windows = &s.page.out.spots[..self.st.switch.len().min(s.page.out.spots.len())];
-        let Some(here) = windows.get(self.st.selected).map(|s| s.r) else { return };
-        let best = windows.iter().enumerate().filter(|(_, s)| (s.r.y - here.y) * dy > 1.0).min_by(|a, b| {
-            let d = |r: &Rect| (r.y - here.y).abs() * 10.0 + (r.cx() - here.cx()).abs();
-            d(&a.1.r).total_cmp(&d(&b.1.r))
-        });
-        if let Some((i, _)) = best {
-            self.st.selected = i;
+    fn go_switcher(&mut self, dy: i32) {
+        let Some(screen) = self.screen(self.switch_on) else { return };
+        let next = crate::views::switcher::row(self.st.switch.len(), self.st.selected, dy, screen.ctx);
+        if self.st.selected != next {
+            self.st.selected = next;
             self.dirty |= topic::VIEW;
         }
     }

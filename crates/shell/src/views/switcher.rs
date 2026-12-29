@@ -34,6 +34,23 @@ fn cell(i: usize, n: usize, cols: usize) -> (f32, f32) {
     ((i % cols) as f32 + free as f32 / 2.0, row as f32)
 }
 
+/// Derive navigation from the same grid as drawing. Several steps can arrive
+/// before the first paint, and the last row may be shorter and centred.
+pub fn row(n: usize, selected: usize, dy: i32, ctx: Ctx) -> usize {
+    if selected >= n {
+        return selected;
+    }
+    let cols = grid(n, ctx).0;
+    let (x, y) = cell(selected, n, cols);
+    let to = (y as i32 + dy).clamp(0, ((n - 1) / cols) as i32) as usize * cols;
+    (to..(to + cols).min(n))
+        .min_by(|&a, &b| {
+            let distance = |i| (cell(i, n, cols).0 - x).abs();
+            distance(a).total_cmp(&distance(b))
+        })
+        .unwrap_or(selected)
+}
+
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let n = st.switch.len();
     let filter = if st.draft(Field::Filter).is_empty() { 0.0 } else { 40.0 };
@@ -186,6 +203,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn moving_vertically_reaches_the_nearest_card_before_first_paint() {
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920., h: 1080. };
+        assert_eq!(row(5, 2, 1, ctx), 4);
+        assert_eq!(row(5, 0, 1, ctx), 3);
+        assert_eq!(row(5, 3, -1, ctx), 0);
+        assert_eq!(row(5, 4, 2, ctx), 4);
+        assert_eq!(row(12, 1, 2, ctx), 9);
+        assert_eq!(row(12, 9, -2, ctx), 1);
+    }
     #[test]
     fn a_short_last_row_stands_in_the_middle() {
         let cells = |n, cols| (0..n).map(|i| cell(i, n, cols)).collect::<Vec<_>>();
