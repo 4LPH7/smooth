@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// The layer above everything, even the lock screen. Of the windows of this class only these indicators are there.
 const LAYER: u32 = 18;
 /// Windows may tell of the change a little after it opened the window.
-const DOUBT: u32 = 150;
+const DOUBT: u32 = 75;
 /// Something is different: the brightness, the setting, or Explorer.
 const LOOK: u32 = WM_APP + 1;
 
@@ -108,6 +108,8 @@ pub fn replace(on: bool, post: impl FnOnce() -> Post<u8>) {
         let (tx, rx) = std::sync::mpsc::channel();
         crate::util::thread("indicator", move || {
             POST.set(Some(post));
+            // Create the message queue before the first wake can be posted.
+            let _ = unsafe { PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE) };
             THREAD.store(unsafe { GetCurrentThreadId() }, Relaxed);
             let _ = tx.send(());
             run();
@@ -134,6 +136,10 @@ pub fn volume_ends(yes: bool) {
     VOLUME_ENDS.store(yes, Relaxed);
 }
 
+pub fn level() -> u8 {
+    LEVEL.load(Relaxed)
+}
+
 fn about(h: HWND) -> bool {
     let mut r = RECT::default();
     let k = unsafe {
@@ -146,28 +152,37 @@ fn about(h: HWND) -> bool {
 }
 /// The pill says it. Closed, the window opens anew with the next key, and that can be heard.
 fn take(h: Option<HWND>) {
+    TAKEN.set(Some(Instant::now()));
+    POST.with_borrow(|p| {
+        if let Some(p) = p {
+            p(level());
+        }
+    });
     if let Some(h) = h {
         alpha(h, 0);
         let _ = unsafe { ShowWindowAsync(h, SW_HIDE) };
     }
-    TAKEN.set(Some(Instant::now()));
-    POST.with_borrow(|p| {
-        if let Some(p) = p {
-            p(LEVEL.load(Relaxed));
-        }
-    });
+}
+
+// Some laptop drivers update the LCD before sending WM_POWERBROADCAST.
+// Only probe on the indicator thread, never on the UI or general window hook.
+fn panel_changed() -> bool {
+    let before = level();
+    let Some(v) = crate::power::panel(None) else { return false };
+    let now = (v * 100.0).round() as u8;
+    now != before && LEVEL.compare_exchange(before, now, Relaxed, Relaxed).is_ok()
 }
 
 unsafe extern "system" fn hook(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
     if obj != OBJID_WINDOW.0 || child != 0 || !VEIL.load(Relaxed) || !ours(h) {
         return;
     }
-    // Also when it closes, for the next time.
-    alpha(h, 0);
-    if ev == EVENT_OBJECT_SHOW {
-        if about(h) {
-            take(Some(h));
-        } else {
+    if ev == EVENT_OBJECT_SHOW && (about(h) || panel_changed()) {
+        take(Some(h));
+    } else {
+        // Also when it closes, for the next time.
+        alpha(h, 0);
+        if ev == EVENT_OBJECT_SHOW {
             TIMER.set(unsafe { SetTimer(None, TIMER.get(), DOUBT, None) });
         }
     }
@@ -216,7 +231,7 @@ fn run() {
                 let _ = unsafe { KillTimer(None, m.wParam.0) };
                 TIMER.set(0);
                 for h in open() {
-                    if VEIL.load(Relaxed) && about(h) {
+                    if VEIL.load(Relaxed) && (about(h) || panel_changed()) {
                         take(Some(h));
                     } else {
                         alpha(h, 255);

@@ -1,6 +1,6 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
-use crate::state::{Act, Field, State, What};
+use crate::state::{Act, Field, Pill, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
@@ -9,7 +9,7 @@ use smooth_compose::play;
 use smooth_compose::reading::reads_rtl;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
-use smooth_core::config::Edge;
+use smooth_core::config::{Edge, Island};
 use smooth_core::date::Date;
 use smooth_core::start::{Target, Tile, Zone};
 use smooth_core::{rect, Rect};
@@ -1472,7 +1472,9 @@ impl Surface {
             fill().inspect_err(|_| next.remove(&self.glass))?;
             let out = cx.motion.content_out();
             // The pages change places even if they do not move: one of them would stay for good.
-            let entered = next.enter(cx.motion, self.glass.anchor());
+            // Level feedback should already be legible on its first frame.
+            let level = matches!(what, What::Island(Island::Pill)) && matches!(cx.st.pill(cx.ctx.monitor), Pill::Volume | Pill::Light);
+            let entered = if level { fade(&next.root, Some(0.45), 1.0, out, Duration::ZERO) } else { next.enter(cx.motion, self.glass.anchor()) };
             let was = std::mem::replace(&mut self.page, next);
             let left = was.leave(out, cx.motion.slide(), shift_offset(shift, -10. * cx.scale, -7. * cx.scale));
             self.old.push((was, Instant::now() + out));

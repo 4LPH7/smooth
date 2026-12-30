@@ -42,17 +42,13 @@ impl Bubble {
     /// Windows has shown its window. Returns which kind it belongs to, if any.
     pub fn window(&mut self, now: Instant) -> Option<Kind> {
         self.window = Some(now);
-        let kind = if within(self.volume, now, TOGETHER) {
-            Some(Kind::Volume)
-        } else if within(self.brightness, now, TOGETHER) {
-            Some(Kind::Brightness)
-        } else {
-            self.ongoing(now)
-        };
-        if let Some(k) = kind {
-            self.taken = Some((k, now));
+        // Switching controls quickly can leave both timestamps warm.
+        if !within(self.volume.max(self.brightness), now, TOGETHER) {
+            return self.ongoing(now);
         }
-        kind
+        let kind = if self.brightness > self.volume { Kind::Brightness } else { Kind::Volume };
+        self.taken = Some((kind, now));
+        Some(kind)
     }
     /// Keep the active kind alive when a repeat hits 0% or 100% and the value stops changing.
     pub fn ongoing(&mut self, now: Instant) -> Option<Kind> {
@@ -135,6 +131,19 @@ mod tests {
         // As loud as it gets: only the window comes back.
         assert_eq!(b.window(at(t, 6500)), Some(Kind::Volume));
         assert!(b.window(at(t, 8500)).is_none(), "that is something else");
+    }
+    #[test]
+    fn newest_control_wins_and_a_late_brightness_event_survives_a_hidden_window() {
+        let t = Instant::now();
+        let mut b = Bubble::default();
+        assert!(!b.volume(t));
+        assert!(!b.brightness(at(t, 35)));
+        assert_eq!(b.window(at(t, 40)), Some(Kind::Brightness));
+        assert!(b.volume(at(t, 70)));
+        assert_eq!(b.window(at(t, 75)), Some(Kind::Volume));
+        assert!(b.brightness(at(t, 110)));
+        assert_eq!(b.window(at(t, 115)), Some(Kind::Brightness));
+        assert!(b.brightness(at(t, 620)), "a held key may have no further window");
     }
     #[test]
     fn brightness_switches_cleanly_after_volume() {

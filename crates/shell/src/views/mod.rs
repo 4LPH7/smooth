@@ -201,6 +201,7 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
     let (shell, content) = match w {
         What::Island(I::Pill) => (
             match st.pill(monitor) {
+                Pill::Volume | Pill::Light => "level".into(),
                 Pill::Media => format!("m{}", st.track.as_ref().map_or("", |t| t.title.as_str())),
                 Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
                 Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.note.id, t.note.title)),
@@ -376,5 +377,11 @@ mod tests {
         assert_eq!((change(&plain, &words), change(&words, &pill(&st, 1))), (Change::Content, Change::Content));
         st.track.as_mut().unwrap().position = 1.5;
         assert_eq!(change(&words, &pill(&st, 2)), Change::InPlace);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        st.volume_until = Some(until);
+        let volume = pill(&st, 2);
+        st.volume_until = None;
+        st.light = Some((0.5, until));
+        assert_eq!(change(&volume, &pill(&st, 2)), Change::InPlace);
     }
 }

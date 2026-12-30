@@ -1300,8 +1300,17 @@ impl App {
         self.dirty |= topic::SOUND | topic::PILL;
     }
     pub fn brightness_shown(&mut self, percent: u8) {
+        let now = Instant::now();
+        let level = percent.min(100) as f32 / 100.0;
+        // A key can produce both a power notification and a window event.
+        if let Some((v, until)) = &mut self.st.light {
+            if *until > now && *v == level {
+                *until = now + LEVEL;
+                return;
+            }
+        }
         self.st.hush();
-        self.st.light = Some((percent as f32 / 100.0, Instant::now() + LEVEL));
+        self.st.light = Some((level, now + LEVEL));
         self.dirty |= topic::PILL;
     }
 

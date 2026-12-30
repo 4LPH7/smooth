@@ -855,7 +855,7 @@ fn is_bubble(h: HWND) -> bool {
         GetWindowRect(h, &mut r).is_ok() && GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut m).as_bool() && bubble_size(r, m.rcMonitor)
     }
 }
-/// Whether the shell is currently replacing Windows' volume/brightness OSD bubbles.
+/// Whether the shell is currently replacing Windows' volume bubbles.
 pub static HIDE_BUBBLE: AtomicBool = AtomicBool::new(false);
 static VOLUME_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
 static BUBBLE_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
@@ -876,7 +876,9 @@ fn maybe_hide_bubble(h: HWND) {
         return;
     }
     let now = tick_ms();
-    if now <= VOLUME_UNTIL_MS.load(Relaxed) || now <= BUBBLE_UNTIL_MS.load(Relaxed) || crate::power::panel_changed_now().is_some() {
+    // Only the brightness indicator should probe the panel and take its
+    // window. Hiding it here could lose the first brightness notification.
+    if now <= VOLUME_UNTIL_MS.load(Relaxed) || now <= BUBBLE_UNTIL_MS.load(Relaxed) {
         // Hide directly on the hook thread before the first compositor frame can flash.
         let _ = unsafe { ShowWindowAsync(h, SW_HIDE) };
     }

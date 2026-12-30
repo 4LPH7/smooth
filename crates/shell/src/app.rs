@@ -13,6 +13,7 @@ use crate::win::{self, Call, Ev};
 use smooth_compose::{Bitmap, Gfx};
 use smooth_core::agents::{Agent, Maker, Phase};
 use smooth_core::blink::{Blinks, REST};
+use smooth_core::bubble::Kind as BubbleKind;
 use smooth_core::color::Color;
 use smooth_core::config::{
     Agents, AppsAs, AppsOn, Backing, Config, Corner, DiskShows, Edge, Glass, GpuShows, Hide, Island, MotionSpeed, MotionStyle, Scrolling, Showing, Shows, StartButton, Symbol, TellOn, Theme, Tile,
@@ -1345,7 +1346,13 @@ impl App {
             }
             Ev::Brightness(v) => {
                 let was = self.st.bright.replace(v);
-                smooth_platform::indicator::told(v, was.is_some_and(|b| b != v));
+                let changed = was.is_some_and(|b| b != v);
+                smooth_platform::indicator::told(v, changed);
+                // Explorer may have closed its window before the power message
+                // arrived. Pair either event order and update held keys directly.
+                if changed && self.tells_brightness() && self.bubble.1.brightness(Instant::now()) {
+                    self.brightness_shown(v);
+                }
                 // The slider in the panel follows.
                 if matches!(self.panel(), Some(What::Quick(_))) && !matches!(&self.grab, crate::input::Grab::Slide(Slide::Brightness(_), ..)) {
                     let _ = self.to.light.send(power::Cmd::Refresh);
@@ -1693,7 +1700,7 @@ impl App {
                         self.hint(glyph, &name, "");
                     }
                     if turned && self.bubble.1.volume(Instant::now()) {
-                        self.instead_of_bubble();
+                        self.instead_of_bubble(BubbleKind::Volume);
                     }
                 }
                 if louder.is_some() {
@@ -1704,7 +1711,8 @@ impl App {
             // One connection is reported many times.
             Msg::Device => self.device_came(1500),
             Msg::Brightness(v) => {
-                if self.tells_brightness() {
+                if self.tells_brightness() && v == os::indicator::level() {
+                    self.bubble.1.brightness(Instant::now());
                     self.brightness_shown(v);
                 }
             }
@@ -1775,8 +1783,8 @@ impl App {
             }
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
-                if self.bubble.1.window(Instant::now()).is_some() {
-                    self.instead_of_bubble();
+                if let Some(kind) = self.bubble.1.window(Instant::now()) {
+                    self.instead_of_bubble(kind);
                 }
             }
             Msg::Windows(wins::Change::Taskbar) => {
@@ -2351,8 +2359,14 @@ impl App {
     fn tells_brightness(&self) -> bool {
         self.st.cfg.pill.brightness && self.st.bright.is_some() && self.visible && !self.game && !self.run.trial && !self.screens.is_empty()
     }
-    /// Something other than the keys has changed the volume, and Windows is about to say so.
-    fn instead_of_bubble(&mut self) {
+    /// The native window and its value have both arrived, in either order.
+    fn instead_of_bubble(&mut self, kind: BubbleKind) {
+        if kind == BubbleKind::Brightness {
+            if self.tells_brightness() {
+                self.brightness_shown(os::indicator::level());
+            }
+            return;
+        }
         // Whoever leaves the volume keys to Windows wants its bubble, and in a game nothing of ours is in the way.
         if keys::VOLUME.load(Relaxed) && !self.game {
             wins::note_bubble_taken();

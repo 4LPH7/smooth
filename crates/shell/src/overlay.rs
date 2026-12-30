@@ -746,6 +746,7 @@ impl Overlay {
         };
         let mut shut = false;
         let mut old = std::mem::take(&mut self.bar);
+        let level = matches!(st.pill(monitor), Pill::Volume | Pill::Light);
         for (i, r) in &places {
             let what = panel.as_ref().map(|p| &p.what).filter(|_| grown.is_some_and(|(owner, _)| owner == *i)).cloned().unwrap_or(What::Island(*i));
             match old.iter().position(|b| b.0 == *i) {
@@ -757,6 +758,7 @@ impl Overlay {
                     // Growing swings a little, going back does not.
                     let spring = match panel {
                         _ if held || unseen => None,
+                        _ if level && matches!(what, What::Island(_)) && s.what == what => motion.feedback(),
                         None if r.w <= s.rect.w && r.h <= s.rect.h => motion.retreat(),
                         _ => motion.panel(),
                     };
@@ -793,7 +795,8 @@ impl Overlay {
                             c.stow()?;
                             s.glass.show()?;
                             if !first && self.side.shows(*i) {
-                                c.enter(self.away(st, *r, 0.0, 0.5), motion.emerge(0.4), motion.content_out(), motion.content_out())?;
+                                let (spring, delay) = if slides && level { (motion.feedback(), Duration::ZERO) } else { (motion.emerge(0.4), motion.content_out()) };
+                                c.enter(self.away(st, *r, 0.0, 0.5), spring, delay, motion.content_out())?;
                             }
                             return Ok(());
                         }

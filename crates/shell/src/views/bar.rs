@@ -225,9 +225,14 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
             all.join(comma())
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
-        Island::Pill if st.pill(monitor) == Pill::Idle => match &st.weather {
-            Some(w) if st.cfg.pill.at_rest == AtRest::Weather => degrees(st, w.temp) + comma() + super::widgets::sky_name(w.sky),
-            _ => resting(st),
+        Island::Pill => match st.pill(monitor) {
+            Pill::Light => st.light.map_or_else(String::new, |(v, _)| pair(tr("Brightness"), percent(v))),
+            Pill::Volume => pair(tr("Volume"), percent(volume_level(st))),
+            Pill::Idle => match &st.weather {
+                Some(w) if st.cfg.pill.at_rest == AtRest::Weather => degrees(st, w.temp) + comma() + super::widgets::sky_name(w.sky),
+                _ => resting(st),
+            },
+            _ => String::new(),
         },
         _ => String::new(),
     }
@@ -1442,29 +1447,20 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             f.gap(18.0);
         }
         Pill::Volume => {
-            f.gap(16.0);
-            let v = match &st.louder {
-                Some((id, v)) => {
-                    f.add(18.0, |ui, r| ui.picture(&IconRef::App(id.clone()), r.center(18.0, 18.0)));
-                    *v
-                }
-                None => {
-                    f.icon(volume_glyph(st), 16.0, c.text);
-                    if st.sound.muted {
-                        0.0
-                    } else {
-                        st.sound.volume
-                    }
-                }
-            };
-            f.gap(12.0);
-            level(f, v, wide);
+            f.gap(14.0);
+            if let Some((id, _)) = &st.louder {
+                f.add(18.0, |ui, r| ui.picture(&IconRef::App(id.clone()), r.center(18.0, 18.0)));
+            } else {
+                f.icon(volume_glyph(st), 16.0, c.text);
+            }
+            f.gap(8.0);
+            level(f, volume_level(st), wide);
         }
         Pill::Light => {
             let Some((v, _)) = st.light else { return };
-            f.gap(16.0);
+            f.gap(14.0);
             f.icon(g::SUN, 16.0, c.text);
-            f.gap(12.0);
+            f.gap(8.0);
             level(f, v, wide);
         }
         Pill::Keyboard => {
@@ -1597,7 +1593,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
             let Some(t) = &st.toast else { return };
             f.add(PILL_H, |ui, r| super::note::face(ui, t, r));
         }
-        Pill::Volume => level(f, volume_glyph(st), st.louder.as_ref().map_or(if st.sound.muted { 0.0 } else { st.sound.volume }, |l| l.1)),
+        Pill::Volume => level(f, volume_glyph(st), volume_level(st)),
         Pill::Light => level(f, g::SUN, st.light.map_or(0.0, |l| l.0)),
         Pill::Keyboard => {
             let l = st.keyboard.layout().map_or("", |l| &l.short);
@@ -1642,18 +1638,31 @@ fn hint(f: &mut Flow, glyph: char, what: &str, how: &str, wide: f32) {
     }
     f.gap(18.0 + side);
 }
+fn volume_level(st: &State) -> f32 {
+    st.louder.as_ref().map_or(if st.sound.muted { 0.0 } else { st.sound.volume }, |l| l.1)
+}
 /// A line that shows how much, and the number.
 fn level(f: &mut Flow, v: f32, wide: f32) {
     let c = f.c;
-    let room = wide - f.x - 29.0 - f.wide("100%", 13.0, 600).ceil();
-    f.add(if room < 80.0 { 130.0 } else { room }, |ui, r| {
+    // Reclaim 12 DIP of padding on an existing wide pill without moving
+    // its neighbours. A short resting pill opens to a longer track.
+    let room = wide - f.x - 23.0 - f.wide("100%", 13.0, 600).ceil();
+    f.add(if room < 92.0 { 152.0 } else { room }, |ui, r| {
         let b = rect(r.x, r.cy() - 3.0, r.w, 6.0);
         ui.p.fill(b, 3.0, c.track);
-        ui.p.fill(rect(b.x, b.y, (b.w * v).max(if v > 0.0 { 6.0 } else { 0.0 }), b.h), 3.0, c.accent);
+        if v > 0.0 {
+            let fill = rect(b.x, b.y, (b.w * v).clamp(b.h, b.w), b.h);
+            if c.edge.is_none() {
+                let tip = c.accent.mix(c.text, 0.22);
+                ui.p.fill_gradient(fill, 3.0, &[(0.0, c.accent), (1.0, tip)], true);
+            } else {
+                ui.p.fill(fill, 3.0, c.accent);
+            }
+        }
     });
-    f.gap(12.0);
+    f.gap(8.0);
     f.sized(&percent(v), "100%", 13.0, 600, c.text);
-    f.gap(16.0);
+    f.gap(14.0);
 }
 
 /// `482913` → `482 913`.
@@ -1721,7 +1730,11 @@ mod tests {
             if rest > 200.0 {
                 assert!((wide(&st) - rest).abs() <= 1.0, "{} is not {rest}", wide(&st));
             }
+            let volume = wide(&st);
+            st.light = Some((0.5, st.volume_until.unwrap()));
             st.volume_until = None;
+            assert_eq!(wide(&st), volume);
+            st.light = None;
         }
     }
     #[test]
