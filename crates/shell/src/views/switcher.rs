@@ -1,4 +1,4 @@
-//! Alt+Tab: live pictures of every window, numbered, filtered by typing.
+//! Alt+Tab: live pictures of every window, filtered by typing.
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::i18n::tr;
@@ -138,7 +138,7 @@ pub fn draw(ui: &mut Ui) {
         let (x, y) = cell(i, st.switch.len(), cols);
         let r = rect(left + x * w, a.y + y * h, w, h).inset(GAP * 0.5, GAP * 0.5);
         let on = i == st.selected;
-        // Keep the active title and badge unambiguous even during a swipe.
+        // Keep the active title unambiguous even during a swipe.
         if on {
             let tint = if st.swipe_offset.is_some() {
                 0.12
@@ -161,14 +161,10 @@ pub fn draw(ui: &mut Ui) {
         let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
         ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
         t.cut_left(7.0);
+        // Reserve the close button so long titles stay still on hover.
+        let button = t.cut_right(24.0);
         if st.pointed == Some(*hwnd) {
-            close = Some((t.cut_right(24.0).center(24.0, 24.0), format!("{} {}", tr("Close"), win.title), *hwnd));
-        } else if i < 9 {
-            let badge = t.cut_right(24.0).center(19.0, 19.0);
-            if on {
-                ui.p.fill(badge, 9.5, c.accent);
-            }
-            ui.center(&(i + 1).to_string(), badge, 11.0, 600, if on { c.on_accent } else { c.dim });
+            close = Some((button.center(24.0, 24.0), format!("{} {}", tr("Close"), win.title), *hwnd));
         }
         ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
         let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
@@ -179,7 +175,7 @@ pub fn draw(ui: &mut Ui) {
         }
         ui.out.thumbs.push((*hwnd, shot));
     }
-    // Behind all the others, which keep their numbers while the pointer goes from one to the next.
+    // Keep window hit targets in order when the close button appears.
     if let Some((r, label, hwnd)) = close {
         ui.icon_button(r, g::CLOSE, &label, Act::CloseWindow(hwnd));
     }
