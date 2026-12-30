@@ -18,8 +18,7 @@ pub fn follow(card: Rect, panel: Rect, (x, y): (i8, i8)) -> Rect {
     };
     let dx = pull(x, card.w + GAP);
     let dy = pull(y, card.h + GAP);
-    // A little resistance at the outside edge keeps all four sides visible.
-    let edge = PAD * 0.5;
+    let edge = PAD + GAP * 0.5;
     let x = dx.max(panel.x + edge - card.x).min(panel.right() - edge - card.right());
     let y = dy.max(panel.y + edge - card.y).min(panel.bottom() - edge - card.bottom());
     card.offset(x, y)
@@ -58,7 +57,10 @@ pub fn row(n: usize, selected: usize, dy: i32, ctx: Ctx) -> usize {
     if selected >= n {
         return selected;
     }
-    let cols = grid(n, ctx).0;
+    row_in_grid(n, selected, dy, grid(n, ctx).0)
+}
+
+fn row_in_grid(n: usize, selected: usize, dy: i32, cols: usize) -> usize {
     let (x, y) = cell(selected, n, cols);
     let to = (y as i32 + dy).clamp(0, ((n - 1) / cols) as i32) as usize * cols;
     (to..(to + cols).min(n))
@@ -67,6 +69,40 @@ pub fn row(n: usize, selected: usize, dy: i32, ctx: Ctx) -> usize {
             distance(a).total_cmp(&distance(b))
         })
         .unwrap_or(selected)
+}
+
+/// Track each axis independently. Discard excess travel at the actual
+/// row ends, so reversing after a long push never has to unwind it.
+pub fn drag(n: usize, selected: usize, ctx: Ctx, rtl: bool, offset: &mut (i8, i8), (dx, dy): (i32, i32)) -> usize {
+    if selected >= n {
+        *offset = (0, 0);
+        return selected;
+    }
+    let cols = grid(n, ctx).0;
+    let dir = if rtl { -1 } else { 1 };
+    // Cross at 70% of a pitch. Keep the remainder for smooth reversals
+    // between cards, but pin the outline flush at an outside edge.
+    let axis = |distance: i32, at: usize, end: usize| {
+        let steps = distance.signum() * ((distance.abs() + 30) / 100);
+        let next = (at as i32 + steps).clamp(0, end as i32) as usize;
+        let pinned = (next == 0 && distance < 0) || (next == end && distance > 0);
+        (next, if pinned { 0 } else { (distance - steps * 100) as i8 })
+    };
+    let from = selected / cols;
+    let (to, mut y) = axis(offset.1 as i32 + dy, from, (n - 1) / cols);
+    let base = if to == from { selected } else { row_in_grid(n, selected, to as i32 - from as i32, cols) };
+    let first = to * cols;
+    let (column, mut x) = axis((offset.0 as i32 + dx) * dir, base - first, (n - first).min(cols) - 1);
+    let next = first + column;
+    // Reject slight cross-axis drift only on a real card crossing.
+    if next != base && to == from && y.abs() < 30 {
+        y = 0;
+    }
+    if next == base && to != from && x.abs() < 30 {
+        x = 0;
+    }
+    *offset = (x * dir as i8, y);
+    next
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
@@ -196,7 +232,40 @@ mod tests {
         }
         let edge = rect(120., 70., card.w, card.h);
         let r = follow(edge, panel, (-70, -70));
-        assert!(r.x > panel.x && r.y > panel.y && r.x < edge.x && r.y < edge.y);
+        assert_eq!(r, edge);
+    }
+    #[test]
+    fn drag_stops_at_every_corner_and_reverses_without_stored_travel() {
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920., h: 1080. };
+        let n = 9;
+        let cols = grid(n, ctx).0;
+        let bottom = (n - 1) / cols * cols;
+        assert!(bottom > 0 && bottom + cols > n);
+        for rtl in [false, true] {
+            let dir = if rtl { -1 } else { 1 };
+            for (x, y, corner) in [(-1, -1, 0), (1, -1, cols - 1), (-1, 1, bottom), (1, 1, n - 1)] {
+                let mut offset = (0, 0);
+                let mut at = 2;
+                for d in [1200, 8, 61, 76, 150, 2000] {
+                    at = drag(n, at, ctx, rtl, &mut offset, (x * dir * d, y * d));
+                    assert_eq!((at, offset), (corner, (0, 0)));
+                }
+                assert_eq!(drag(n, at, ctx, rtl, &mut offset, (-x * dir * 40, y * 200)), corner);
+                assert_eq!(offset, ((-x * dir * 40) as i8, 0));
+                assert_eq!(drag(n, at, ctx, rtl, &mut offset, (-x * dir * 31, 0)), (corner as i32 - x) as usize);
+            }
+        }
+    }
+    #[test]
+    fn gradual_cross_axis_drift_does_not_change_rows() {
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920., h: 1080. };
+        let mut offset = (0, 0);
+        let mut at = 0;
+        for (i, dx) in [74, 102, 100, 100].into_iter().enumerate() {
+            at = drag(9, at, ctx, false, &mut offset, (dx, 25));
+            assert_eq!((at, offset.1), (i + 1, 0));
+        }
+        assert_eq!(drag(9, at, ctx, false, &mut offset, (100, 75)), 8);
     }
     #[test]
     fn selection_is_local_to_one_card() {

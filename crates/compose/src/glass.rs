@@ -189,7 +189,7 @@ pub struct Shape {
 pub fn body_tint(p: &Palette) -> (Color, Color) {
     let (top, base) = p.tint;
     if p.dark {
-        (top.alpha(top.a + 0.40 * (1.0 - top.a)), base.alpha(base.a + 0.35 * (1.0 - base.a)))
+        (top.alpha(top.a + 0.48 * (1.0 - top.a)), base.alpha(base.a + 0.43 * (1.0 - base.a)))
     } else {
         (top.alpha((top.a - 0.04).max(0.55)), base.alpha((base.a - 0.03).clamp(0.60, 0.96)))
     }

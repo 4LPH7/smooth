@@ -240,7 +240,7 @@ impl SwipeRing {
         Ok(Self { _target: target, root, rim, line, at: None })
     }
 
-    fn follow(&mut self, r: Rect, k: f32) -> Result<()> {
+    fn follow(&mut self, r: Rect, k: f32, offset: (i8, i8)) -> Result<()> {
         if self.at == Some(r) {
             return Ok(());
         }
@@ -254,11 +254,18 @@ impl SwipeRing {
             }
             self.rim.go(bounds, 17. * k, None, Duration::ZERO)?;
             self.line.go(bounds.inset(k, k), 16. * k, None, Duration::ZERO)?;
+            glide(&self.root, r.x - k, r.y - k, None)?;
             self.root.SetIsVisible(true)?;
+        } else if let Some(prev) = self.at {
+            // Carry velocity while tracking, but brake independently on
+            // each axis when the outline lands flush with a card.
+            let spring = Some(Spring::new(92.0, 1.0));
+            for (axis, from, to, travel) in [(h!("Offset.X"), prev.x, r.x, offset.0), (h!("Offset.Y"), prev.y, r.y, offset.1)] {
+                if from != to {
+                    smooth_compose::glass::go_at(&self.root, axis, None, to - k, spring, Duration::ZERO, (travel == 0).then_some(0.0))?;
+                }
+            }
         }
-        // Retarget from the compositor's current velocity, even on reversal.
-        let spring = (!resize).then_some(Spring::new(92.0, 1.0));
-        glide(&self.root, r.x - k, r.y - k, spring)?;
         self.at = Some(r);
         Ok(())
     }
@@ -666,7 +673,7 @@ impl Overlay {
         let card = spot.r.offset(s.rect.x, s.rect.y);
         let r = views::switcher::follow(card, s.rect, offset).scale(self.scale);
         let (x, y, _, _) = self.input_bounds;
-        ring.follow(rect(r.x.round() - x as f32, r.y.round() - y as f32, r.w.round(), r.h.round()), self.scale).is_ok()
+        ring.follow(rect(r.x.round() - x as f32, r.y.round() - y as f32, r.w.round(), r.h.round()), self.scale, offset).is_ok()
     }
 
     pub fn end_swipe(&mut self) {

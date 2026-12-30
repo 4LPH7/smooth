@@ -115,7 +115,6 @@ pub enum Tick {
     /// Icons of what is being started hop again.
     Hop,
     Switcher,
-    SwipeRest,
     Apps,
     Files,
     Towns,
@@ -317,7 +316,7 @@ pub struct App {
     pub opened: Option<((i32, i32), Instant)>,
     /// The screen the windows to choose from were gathered for.
     pub switch_on: isize,
-    pub swiping: bool,
+    pub swiping: Option<(i8, i8)>,
     /// The finger on a touch screen.
     pub finger: Option<crate::input::Touching>,
     /// Where it was last, and when. The pointer stays behind while a finger is used.
@@ -529,7 +528,7 @@ impl App {
             pointer: None,
             last: (0, 0),
             switch_cursor: None,
-            swiping: false,
+            swiping: None,
             opened: None,
             switch_on: 0,
             finger: None,
@@ -1089,11 +1088,6 @@ impl App {
             Tick::Hold => self.finger_held(),
             Tick::Hop => self.hop(),
             Tick::Switcher => self.open_switcher(),
-            Tick::SwipeRest => {
-                if let Some(offset) = &mut self.st.swipe_offset {
-                    *offset = (0, 0);
-                }
-            }
             Tick::Apps => {
                 self.apps_at = None;
                 self.refresh_apps();

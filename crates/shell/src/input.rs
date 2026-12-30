@@ -448,7 +448,7 @@ impl App {
         let spot = hit.and_then(|(_, s, p)| self.screens[n].spot(s, p?)).map(|(s, _)| s.clone());
         win::text_cursor(spot.as_ref().is_some_and(|s| s.role == Role::Field));
         // Pointing chooses in the switcher only after the cursor has moved.
-        if self.panel() == Some(&What::Switcher) && !self.swiping && self.switch_cursor.is_none() {
+        if self.panel() == Some(&What::Switcher) && self.swiping.is_none() && self.switch_cursor.is_none() {
             let over = spot.as_ref().and_then(|s| window_of(&s.act));
             if std::mem::replace(&mut self.st.pointed, over) != over {
                 self.dirty |= topic::VIEW;
@@ -1933,7 +1933,7 @@ impl App {
             Key::Lock(num, on) => self.hint(g::KEYBOARD, if num { "Num Lock" } else { "Caps Lock" }, if on { tr("On") } else { tr("Off") }),
             Key::SwipeShortcut(back) => {
                 // The same motion can deliver both raw contacts and a Windows shortcut.
-                if !self.swiping && !crate::touchpad::recent() && self.switch_all.is_empty() {
+                if self.swiping.is_none() && !crate::touchpad::recent() && self.switch_all.is_empty() {
                     self.begin_switch(back, false);
                     self.key(Key::SwitchDone);
                 }
@@ -2063,28 +2063,29 @@ impl App {
         match swipe {
             Swipe::Start(back) if self.switch_all.is_empty() && keys::ALT_TAB.load(Relaxed) && !keys::SWITCHING.load(Relaxed) && !wins::front_is_locked() => {
                 self.key(keys::Key::SwitchPinned(back ^ self.st.rtl));
-                self.swiping = self.panel() == Some(&What::Switcher);
-                if self.swiping && !self.motion.reduced && self.st.pal.edge.is_none() {
+                self.swiping = (self.panel() == Some(&What::Switcher)).then_some((0, 0));
+                if self.swiping.is_some() && !self.motion.reduced && self.st.pal.edge.is_none() {
                     let screen = self.screens.iter_mut().find(|s| s.m.id == self.switch_on);
                     if screen.is_some_and(|s| s.begin_swipe(self.st.pal.accent).is_ok()) {
                         self.st.swipe_offset = Some((0, 0));
                     }
                 }
             }
-            Swipe::Step(dx, dy) if self.swiping => {
-                if dx != 0 {
-                    self.choose(if self.st.rtl { -dx } else { dx } as isize);
+            Swipe::Move(dx, dy) => {
+                let Some(mut offset) = self.swiping else { return };
+                let Some(screen) = self.screen(self.switch_on) else { return };
+                let next = crate::views::switcher::drag(self.st.switch.len(), self.st.selected, screen.ctx, self.st.rtl, &mut offset, (dx, dy));
+                self.swiping = Some(offset);
+                if self.st.swipe_offset.is_some() {
+                    self.st.swipe_offset = Some(offset);
                 }
-                if dy != 0 {
-                    self.go_switcher(dy);
+                if self.st.selected != next {
+                    self.st.selected = next;
+                    self.dirty |= topic::VIEW;
                 }
             }
-            Swipe::Position(x, y) if self.st.swipe_offset.is_some() => {
-                self.st.swipe_offset = Some((x, y));
-                self.later(Tick::SwipeRest, 90);
-            }
-            Swipe::Release if self.swiping => self.key(keys::Key::SwitchDone),
-            Swipe::Cancel if self.swiping => self.end_switch(true),
+            Swipe::Release if self.swiping.is_some() => self.key(keys::Key::SwitchDone),
+            Swipe::Cancel if self.swiping.is_some() => self.end_switch(true),
             _ => {}
         }
     }
@@ -2133,7 +2134,6 @@ impl App {
     }
     pub fn stop_swipe_ring(&mut self) {
         if self.st.swipe_offset.take().is_some() {
-            self.cancel(Tick::SwipeRest);
             for screen in &mut self.screens {
                 screen.end_swipe();
             }
@@ -2141,7 +2141,7 @@ impl App {
     }
     pub fn clear_switch(&mut self) {
         self.stop_swipe_ring();
-        self.swiping = false;
+        self.swiping = None;
         self.cancel(Tick::Switcher);
         keys::SWITCHING.store(false, Relaxed);
         self.st.switch.clear();

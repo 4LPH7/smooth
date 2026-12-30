@@ -11,9 +11,8 @@ use windows::Win32::UI::Input::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Swipe {
     Start(bool),
-    Step(i32, i32),
-    /// Signed hundredths of a card from the current selection, in physical directions.
-    Position(i8, i8),
+    /// Physical travel in hundredths of a card since the last report.
+    Move(i32, i32),
     Release,
     Cancel,
 }
@@ -46,19 +45,6 @@ impl Motion {
     const COLUMN: f32 = 0.050;
     const ROW: f32 = 0.080;
 
-    fn position(&self, x: f32, y: f32) -> (i8, i8) {
-        let Self::Tracking(cx, cy) = *self else { return (0, 0) };
-        let axis = |distance: f32, pitch: f32| {
-            let p = (100.0 * distance / pitch).round() as i8;
-            if p.unsigned_abs() <= 8 {
-                0
-            } else {
-                p
-            }
-        };
-        (axis(x - cx, Self::COLUMN), axis(y - cy, Self::ROW))
-    }
-
     // Coordinates are fractions of the pad, independent of display DPI.
     fn update(&mut self, fingers: usize, x: f32, y: f32) -> Option<Swipe> {
         if fingers != 3 {
@@ -80,26 +66,14 @@ impl Motion {
                 }
             }
             Self::Tracking(ref mut at_x, ref mut at_y) => {
-                // Leave a dead zone around each card. Preserve overshoot on fast
-                // swipes so a single report can cross more than one card.
-                let step = |at: &mut f32, value: f32, pitch: f32| {
-                    let d = (value - *at) / pitch;
-                    let n = (d.abs() + 0.30).floor() as i32 * d.signum() as i32;
-                    *at += n as f32 * pitch;
-                    n
-                };
-                let dx = step(at_x, x, Self::COLUMN);
-                let dy = step(at_y, y, Self::ROW);
-                // Discard only small cross-axis drift when landing on a card.
-                // Keep deliberate diagonal travel and fast-swipe overshoot.
-                if dx != 0 && dy == 0 && (y - *at_y).abs() < Self::ROW * 0.30 {
-                    *at_y = y;
-                }
-                if dy != 0 && dx == 0 && (x - *at_x).abs() < Self::COLUMN * 0.30 {
-                    *at_x = x;
-                }
-                if dx != 0 || dy != 0 {
-                    return Some(Swipe::Step(dx, dy));
+                // Keep sub-pixel travel until it clears sensor noise. Only the
+                // switcher knows which directions have room for another card.
+                let dx = ((x - *at_x) * 100.0 / Self::COLUMN).round() as i32;
+                let dy = ((y - *at_y) * 100.0 / Self::ROW).round() as i32;
+                if dx.abs() >= 2 || dy.abs() >= 2 {
+                    *at_x += dx as f32 * Self::COLUMN / 100.0;
+                    *at_y += dy as f32 * Self::ROW / 100.0;
+                    return Some(Swipe::Move(dx, dy));
                 }
             }
         }
@@ -115,7 +89,6 @@ const PAGE: u16 = HID_USAGE_PAGE_DIGITIZER;
 pub struct Pad {
     device: Option<Device>,
     motion: Motion,
-    position: (i8, i8),
 }
 
 impl Pad {
@@ -129,7 +102,6 @@ impl Pad {
     }
 
     fn cancel(&mut self, post: &Post<Swipe>) {
-        self.position = (0, 0);
         if matches!(std::mem::take(&mut self.motion), Motion::Tracking(..)) {
             post(Swipe::Cancel);
         }
@@ -177,19 +149,8 @@ impl Pad {
             if fingers == 3 || matches!(self.motion, Motion::Tracking(..)) {
                 LAST_THREE.store(unsafe { GetTickCount64() }, Relaxed);
             }
-            let event = self.motion.update(fingers, x, y);
-            if let Some(event) = event {
+            if let Some(event) = self.motion.update(fingers, x, y) {
                 post(event);
-            }
-            if !matches!(self.motion, Motion::Tracking(..)) {
-                self.position = (0, 0);
-                continue;
-            }
-            let (dx, dy) = self.motion.position(x, y);
-            // Ignore sensor noise when resting. Never coalesce a card crossing.
-            if dx.abs_diff(self.position.0) >= 2 || dy.abs_diff(self.position.1) >= 2 || matches!(event, Some(Swipe::Step(..))) {
-                self.position = (dx, dy);
-                post(Swipe::Position(dx, dy));
             }
         }
     }
@@ -287,43 +248,23 @@ impl Device {
 mod tests {
     use super::*;
     #[test]
-    fn position_follows_partial_travel_and_rebases_at_a_crossing() {
+    fn small_reports_accumulate_without_repeating_travel() {
         let mut m = Motion::Tracking(0.5, 0.5);
-        assert_eq!(m.position(0.502, 0.496), (0, 0));
+        assert_eq!(m.update(3, 0.5005, 0.5), None);
+        assert_eq!(m.update(3, 0.501, 0.5), Some(Swipe::Move(2, 0)));
+        assert_eq!(m.update(3, 0.52, 0.48), Some(Swipe::Move(38, -25)));
         assert_eq!(m.update(3, 0.52, 0.48), None);
-        assert_eq!(m.position(0.52, 0.48), (40, -25));
-        assert_eq!(m.update(3, 0.538, 0.5), Some(Swipe::Step(1, 0)));
-        assert_eq!(m.position(0.538, 0.5), (-24, 0));
-        assert_eq!(m.update(3, 0.55, 0.5), None);
-        assert_eq!(m.position(0.55, 0.5), (0, 0));
     }
     #[test]
     fn one_hold_can_cross_rows_reverse_and_commit_once() {
         let mut m = Motion::default();
         assert_eq!(m.update(3, 0.30, 0.30), None);
         assert_eq!(m.update(3, 0.35, 0.31), Some(Swipe::Start(false)));
-        assert_eq!(m.update(3, 0.45, 0.31), Some(Swipe::Step(2, 0)));
-        assert_eq!(m.update(3, 0.45, 0.47), Some(Swipe::Step(0, 2)));
-        assert_eq!(m.update(3, 0.40, 0.39), Some(Swipe::Step(-1, -1)));
-        assert_eq!(m.update(3, 0.41, 0.38), None);
+        assert_eq!(m.update(3, 0.45, 0.31), Some(Swipe::Move(200, 0)));
+        assert_eq!(m.update(3, 0.45, 0.47), Some(Swipe::Move(0, 200)));
+        assert_eq!(m.update(3, 0.40, 0.39), Some(Swipe::Move(-100, -100)));
         assert_eq!(m.update(2, 0., 0.), Some(Swipe::Release));
         assert_eq!(m.update(0, 0., 0.), None);
-    }
-    #[test]
-    fn short_swipes_ignore_jitter_and_gradual_sideways_drift() {
-        let mut m = Motion::default();
-        assert_eq!(m.update(3, 0.30, 0.30), None);
-        assert_eq!(m.update(3, 0.32, 0.30), None);
-        assert_eq!(m.update(3, 0.332, 0.30), Some(Swipe::Start(false)));
-        assert_eq!(m.update(3, 0.369, 0.31), Some(Swipe::Step(1, 0)));
-        assert_eq!(m.update(3, 0.365, 0.31), None);
-        for (x, y) in [(0.42, 0.33), (0.47, 0.35), (0.52, 0.37)] {
-            assert_eq!(m.update(3, x, y), Some(Swipe::Step(1, 0)));
-        }
-        assert_eq!(m.update(3, 0.52, 0.43), Some(Swipe::Step(0, 1)));
-        assert_eq!(m.update(3, 0.52, 0.38), Some(Swipe::Step(0, -1)));
-        assert_eq!(m.update(3, 0.48, 0.38), Some(Swipe::Step(-1, 0)));
-        assert_eq!(m.update(0, 0., 0.), Some(Swipe::Release));
     }
     #[test]
     fn a_tap_vertical_gesture_or_fourth_finger_cannot_select_a_window() {
