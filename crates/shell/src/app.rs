@@ -115,6 +115,7 @@ pub enum Tick {
     /// Icons of what is being started hop again.
     Hop,
     Switcher,
+    SwipeRest,
     Apps,
     Files,
     Towns,
@@ -717,6 +718,15 @@ impl App {
                 self.refresh(topic::VIEW);
             }
         }
+        // Drain the contact batch before updating the compositor. Fractional
+        // travel never invalidates the window list or repaints the desktop.
+        if let Some(offset) = self.st.swipe_offset {
+            let screen = self.screens.iter_mut().find(|s| s.m.id == self.switch_on);
+            if self.motion.reduced || self.st.pal.edge.is_some() || !screen.is_some_and(|s| s.follow_swipe(offset)) {
+                self.stop_swipe_ring();
+                self.refresh(topic::VIEW);
+            }
+        }
         if self.peeked.is_some_and(|h| !self.looks_at(h)) {
             self.end_peek();
         }
@@ -1079,6 +1089,11 @@ impl App {
             Tick::Hold => self.finger_held(),
             Tick::Hop => self.hop(),
             Tick::Switcher => self.open_switcher(),
+            Tick::SwipeRest => {
+                if let Some(offset) = &mut self.st.swipe_offset {
+                    *offset = (0, 0);
+                }
+            }
             Tick::Apps => {
                 self.apps_at = None;
                 self.refresh_apps();

@@ -1,5 +1,5 @@
-//! Continuous three-finger switching. The shell listener consumes HID packets;
-//! the UI wakes only when a selection changes or the fingers lift.
+//! Continuous three-finger switching. Whole steps choose windows. The remaining
+//! distance moves the outline, without making a small wobble change the choice.
 use smooth_platform::{keys, util, Post};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use windows::Win32::Devices::HumanInterfaceDevice::*;
@@ -12,6 +12,8 @@ use windows::Win32::UI::Input::*;
 pub enum Swipe {
     Start(bool),
     Step(i32, i32),
+    /// Signed hundredths of a card from the current selection, in physical directions.
+    Position(i8, i8),
     Release,
     Cancel,
 }
@@ -43,6 +45,19 @@ impl Motion {
     // Roughly 6 mm per card on a 127 × 79 mm touchpad.
     const COLUMN: f32 = 0.050;
     const ROW: f32 = 0.080;
+
+    fn position(&self, x: f32, y: f32) -> (i8, i8) {
+        let Self::Tracking(cx, cy) = *self else { return (0, 0) };
+        let axis = |distance: f32, pitch: f32| {
+            let p = (100.0 * distance / pitch).round() as i8;
+            if p.unsigned_abs() <= 8 {
+                0
+            } else {
+                p
+            }
+        };
+        (axis(x - cx, Self::COLUMN), axis(y - cy, Self::ROW))
+    }
 
     // Coordinates are fractions of the pad, independent of display DPI.
     fn update(&mut self, fingers: usize, x: f32, y: f32) -> Option<Swipe> {
@@ -100,6 +115,7 @@ const PAGE: u16 = HID_USAGE_PAGE_DIGITIZER;
 pub struct Pad {
     device: Option<Device>,
     motion: Motion,
+    position: (i8, i8),
 }
 
 impl Pad {
@@ -112,18 +128,23 @@ impl Pad {
         Some(Self::default())
     }
 
+    fn cancel(&mut self, post: &Post<Swipe>) {
+        self.position = (0, 0);
+        if matches!(std::mem::take(&mut self.motion), Motion::Tracking(..)) {
+            post(Swipe::Cancel);
+        }
+    }
+
     pub fn disconnect(&mut self, handle: LPARAM, post: &Post<Swipe>) {
         if self.device.as_ref().is_some_and(|d| d.handle.0 as isize == handle.0) {
             self.device = None;
-            if matches!(std::mem::take(&mut self.motion), Motion::Tracking(..)) {
-                post(Swipe::Cancel);
-            }
+            self.cancel(post);
         }
     }
 
     pub fn input(&mut self, raw: LPARAM, post: &Post<Swipe>) {
         if !keys::ALT_TAB.load(Relaxed) {
-            self.motion = Motion::Idle;
+            self.cancel(post);
             return;
         }
         // Aligned storage, no per-frame allocations. GetRawInputData fails if
@@ -156,8 +177,19 @@ impl Pad {
             if fingers == 3 || matches!(self.motion, Motion::Tracking(..)) {
                 LAST_THREE.store(unsafe { GetTickCount64() }, Relaxed);
             }
-            if let Some(event) = self.motion.update(fingers, x, y) {
+            let event = self.motion.update(fingers, x, y);
+            if let Some(event) = event {
                 post(event);
+            }
+            if !matches!(self.motion, Motion::Tracking(..)) {
+                self.position = (0, 0);
+                continue;
+            }
+            let (dx, dy) = self.motion.position(x, y);
+            // Ignore sensor noise when resting. Never coalesce a card crossing.
+            if dx.abs_diff(self.position.0) >= 2 || dy.abs_diff(self.position.1) >= 2 || matches!(event, Some(Swipe::Step(..))) {
+                self.position = (dx, dy);
+                post(Swipe::Position(dx, dy));
             }
         }
     }
@@ -254,6 +286,17 @@ impl Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn position_follows_partial_travel_and_rebases_at_a_crossing() {
+        let mut m = Motion::Tracking(0.5, 0.5);
+        assert_eq!(m.position(0.502, 0.496), (0, 0));
+        assert_eq!(m.update(3, 0.52, 0.48), None);
+        assert_eq!(m.position(0.52, 0.48), (40, -25));
+        assert_eq!(m.update(3, 0.538, 0.5), Some(Swipe::Step(1, 0)));
+        assert_eq!(m.position(0.538, 0.5), (-24, 0));
+        assert_eq!(m.update(3, 0.55, 0.5), None);
+        assert_eq!(m.position(0.55, 0.5), (0, 0));
+    }
     #[test]
     fn one_hold_can_cross_rows_reverse_and_commit_once() {
         let mut m = Motion::default();

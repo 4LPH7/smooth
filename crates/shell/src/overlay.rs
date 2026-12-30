@@ -7,14 +7,14 @@ use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
 use smooth_compose::painter::Shared;
-use smooth_compose::parts::{Frame, Lens};
+use smooth_compose::parts::{glide, Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Shape, Thumbs};
 use smooth_core::color::Color;
 use smooth_core::config::{Backing, Corner, Edge, Island, StartAt, SwitcherAt, TrayDrop};
 use smooth_core::layout::Seat;
 use smooth_core::{rect, Rect};
-use smooth_motion::Motion;
+use smooth_motion::{Motion, Spring};
 use smooth_platform::taskbar::{strip_rect, Strip};
 use smooth_platform::util::Monitor;
 use smooth_platform::wins::Landing;
@@ -216,6 +216,60 @@ fn ask_again(tries: &mut u8, lost: bool) -> bool {
     lost && *tries <= STRIP_TRIES
 }
 
+/// The show window's top composition layer belongs to live DWM thumbnails.
+/// Its transparent input window already sits above them and has the same
+/// hit regions. Move only this outline there, leaving the pictures in place.
+struct SwipeRing {
+    _target: DesktopWindowTarget,
+    root: ContainerVisual,
+    rim: Frame,
+    line: Frame,
+    at: Option<Rect>,
+}
+
+impl SwipeRing {
+    fn new(gfx: &Gfx, input: isize, k: f32, accent: Color) -> Result<Self> {
+        let c = &gfx.compositor;
+        let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(smooth_platform::util::hwnd(input), true)? };
+        let root = c.CreateContainerVisual()?;
+        let rim = Frame::new(gfx, (0., 0.), 4.0 * k, Color::BLACK.alpha(0.36))?;
+        let line = Frame::new(gfx, (0., 0.), 2.5 * k, accent)?;
+        root.Children()?.InsertAtTop(&rim.visual)?;
+        root.Children()?.InsertAtTop(&line.visual)?;
+        target.SetRoot(&root)?;
+        Ok(Self { _target: target, root, rim, line, at: None })
+    }
+
+    fn follow(&mut self, r: Rect, k: f32) -> Result<()> {
+        if self.at == Some(r) {
+            return Ok(());
+        }
+        let resize = self.at.is_none_or(|a| (a.w, a.h) != (r.w, r.h));
+        if resize {
+            let bounds = rect(0., 0., r.w + 2. * k, r.h + 2. * k);
+            let size = Vector2 { X: bounds.w, Y: bounds.h };
+            self.root.SetSize(size)?;
+            for frame in [&self.rim, &self.line] {
+                frame.visual.SetSize(size)?;
+            }
+            self.rim.go(bounds, 17. * k, None, Duration::ZERO)?;
+            self.line.go(bounds.inset(k, k), 16. * k, None, Duration::ZERO)?;
+            self.root.SetIsVisible(true)?;
+        }
+        // Retarget from the compositor's current velocity, even on reversal.
+        let spring = (!resize).then_some(Spring::new(92.0, 1.0));
+        glide(&self.root, r.x - k, r.y - k, spring)?;
+        self.at = Some(r);
+        Ok(())
+    }
+
+    fn hide(&mut self) {
+        if self.at.take().is_some() {
+            let _ = self.root.SetIsVisible(false);
+        }
+    }
+}
+
 pub struct Overlay {
     pub m: Monitor,
     pub scale: f32,
@@ -246,6 +300,7 @@ pub struct Overlay {
     wall: Option<Layer>,
     lens: Lens,
     thumbs: Thumbs,
+    swipe_ring: Option<SwipeRing>,
     thumbs_at: Option<Instant>,
     thumbs_for: Vec<(isize, Rect)>,
     strip: Option<Strip>,
@@ -342,6 +397,7 @@ impl Overlay {
             wall: None,
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
+            swipe_ring: None,
             thumbs_at: None,
             thumbs_for: vec![],
             strip: None,
@@ -589,6 +645,34 @@ impl Overlay {
         const SIZE: (f32, f32) = (120.0, 3.0);
         let place = Seat { at: layout::alone(st, self.ctx, SIZE.0), len: SIZE.0, off: SIZE.1, deep: SIZE.1 };
         line.go(px(self.edge.place((self.ctx.w, self.ctx.h), place), self.scale), SIZE.1 * self.scale / 2.0, None, time)
+    }
+
+    pub fn begin_swipe(&mut self, accent: Color) -> Result<()> {
+        if let Some(ring) = &self.swipe_ring {
+            ring.line.color(&self.gfx, accent)?;
+        } else {
+            self.swipe_ring = Some(SwipeRing::new(&self.gfx, self.input, self.scale, accent)?);
+        }
+        Ok(())
+    }
+
+    pub fn follow_swipe(&mut self, offset: (i8, i8)) -> bool {
+        let Some(ring) = &mut self.swipe_ring else { return false };
+        let Some(s) = self.sheet.as_ref().filter(|s| s.what == What::Switcher) else { return false };
+        let Some(spot) = s.page.out.spots.iter().find(|s| matches!(s.role, crate::ui::Role::Radio(true))) else {
+            ring.hide();
+            return true;
+        };
+        let card = spot.r.offset(s.rect.x, s.rect.y);
+        let r = views::switcher::follow(card, s.rect, offset).scale(self.scale);
+        let (x, y, _, _) = self.input_bounds;
+        ring.follow(rect(r.x.round() - x as f32, r.y.round() - y as f32, r.w.round(), r.h.round()), self.scale).is_ok()
+    }
+
+    pub fn end_swipe(&mut self) {
+        if let Some(ring) = &mut self.swipe_ring {
+            ring.hide();
+        }
     }
 
     /// Bring everything on this screen in line with the state.

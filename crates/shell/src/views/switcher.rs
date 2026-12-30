@@ -2,10 +2,28 @@
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::i18n::tr;
-use smooth_core::rect;
+use smooth_core::{rect, Rect};
 
 const PAD: f32 = 16.0;
 const HEAD: f32 = 32.0;
+const GAP: f32 = 8.0;
+
+/// Follow the finger within the selected cell. A step lands at 70% of a
+/// pitch, so even just before crossing, the choice on lift stays nearest.
+/// The spots are already mirrored for RTL. Motion here is in screen space.
+pub fn follow(card: Rect, panel: Rect, (x, y): (i8, i8)) -> Rect {
+    let pull = |p: i8, pitch: f32| {
+        let t = ((p.unsigned_abs() as f32 - 8.0) / 62.0).clamp(0.0, 1.0);
+        p.signum() as f32 * pitch * 0.47 * t * t * (2.0 - t)
+    };
+    let dx = pull(x, card.w + GAP);
+    let dy = pull(y, card.h + GAP);
+    // A little resistance at the outside edge keeps all four sides visible.
+    let edge = PAD * 0.5;
+    let x = dx.max(panel.x + edge - card.x).min(panel.right() - edge - card.right());
+    let y = dy.max(panel.y + edge - card.y).min(panel.bottom() - edge - card.bottom());
+    card.offset(x, y)
+}
 
 /// Columns and tile size for `n` windows on this screen.
 fn grid(n: usize, ctx: Ctx) -> (usize, f32, f32) {
@@ -80,13 +98,19 @@ pub fn draw(ui: &mut Ui) {
         let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) else { continue };
         let id = st.owner.get(hwnd).cloned().unwrap_or_default();
         let (x, y) = cell(i, st.switch.len(), cols);
-        let r = rect(left + x * w, a.y + y * h, w, h).inset(4.0, 4.0);
+        let r = rect(left + x * w, a.y + y * h, w, h).inset(GAP * 0.5, GAP * 0.5);
         let on = i == st.selected;
-        // DWM thumbnails sit above composition. Paint selection in the gutter
-        // and header with the title, so it never travels through another preview.
+        // Keep the active title and badge unambiguous even during a swipe.
         if on {
-            ui.chosen(r, 16.0, if c.dark { 0.22 } else { 0.14 });
-            if c.edge.is_none() {
+            let tint = if st.swipe_offset.is_some() {
+                0.12
+            } else if c.dark {
+                0.22
+            } else {
+                0.14
+            };
+            ui.chosen(r, 16.0, tint);
+            if c.edge.is_none() && st.swipe_offset.is_none() {
                 ui.p.stroke(r.inset(1.25, 1.25), 14.75, 2.5, c.accent);
             }
         } else {
@@ -158,6 +182,21 @@ mod tests {
     fn state() -> State {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         State::new(Default::default(), look)
+    }
+    #[test]
+    fn swipe_outline_follows_in_both_axes_and_stays_in_the_panel() {
+        let panel = rect(100., 50., 1030., 760.);
+        let card = rect(454., 313., 322., 230.);
+        assert_eq!(follow(card, panel, (0, 0)), card);
+        let mut last = card;
+        for i in 9..=70 {
+            let r = follow(card, panel, (i, -i));
+            assert!(r.x > last.x && r.y < last.y && r.contains(card.cx(), card.cy()));
+            last = r;
+        }
+        let edge = rect(120., 70., card.w, card.h);
+        let r = follow(edge, panel, (-70, -70));
+        assert!(r.x > panel.x && r.y > panel.y && r.x < edge.x && r.y < edge.y);
     }
     #[test]
     fn selection_is_local_to_one_card() {

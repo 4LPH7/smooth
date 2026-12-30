@@ -2064,6 +2064,12 @@ impl App {
             Swipe::Start(back) if self.switch_all.is_empty() && keys::ALT_TAB.load(Relaxed) && !keys::SWITCHING.load(Relaxed) && !wins::front_is_locked() => {
                 self.key(keys::Key::SwitchPinned(back ^ self.st.rtl));
                 self.swiping = self.panel() == Some(&What::Switcher);
+                if self.swiping && !self.motion.reduced && self.st.pal.edge.is_none() {
+                    let screen = self.screens.iter_mut().find(|s| s.m.id == self.switch_on);
+                    if screen.is_some_and(|s| s.begin_swipe(self.st.pal.accent).is_ok()) {
+                        self.st.swipe_offset = Some((0, 0));
+                    }
+                }
             }
             Swipe::Step(dx, dy) if self.swiping => {
                 if dx != 0 {
@@ -2072,6 +2078,10 @@ impl App {
                 if dy != 0 {
                     self.go_switcher(dy);
                 }
+            }
+            Swipe::Position(x, y) if self.st.swipe_offset.is_some() => {
+                self.st.swipe_offset = Some((x, y));
+                self.later(Tick::SwipeRest, 90);
             }
             Swipe::Release if self.swiping => self.key(keys::Key::SwitchDone),
             Swipe::Cancel if self.swiping => self.end_switch(true),
@@ -2121,7 +2131,16 @@ impl App {
             self.clear_switch();
         }
     }
+    pub fn stop_swipe_ring(&mut self) {
+        if self.st.swipe_offset.take().is_some() {
+            self.cancel(Tick::SwipeRest);
+            for screen in &mut self.screens {
+                screen.end_swipe();
+            }
+        }
+    }
     pub fn clear_switch(&mut self) {
+        self.stop_swipe_ring();
         self.swiping = false;
         self.cancel(Tick::Switcher);
         keys::SWITCHING.store(false, Relaxed);

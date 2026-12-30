@@ -789,6 +789,8 @@ pub struct State {
     /// The network that is forgotten if somebody says yes.
     pub wifi_forget: Option<String>,
     pub switch: Vec<isize>,
+    /// Fractional travel while the input window carries the switcher's outline.
+    pub swipe_offset: Option<(i8, i8)>,
     /// The window under the pointer in the switcher.
     pub pointed: Option<isize>,
     pub monitor: isize,
@@ -984,6 +986,7 @@ impl State {
             wifi_open: None,
             wifi_forget: None,
             switch: vec![],
+            swipe_offset: None,
             pointed: None,
             monitor: 0,
             main: 0,
