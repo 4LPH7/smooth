@@ -259,10 +259,11 @@ impl SwipeRing {
         } else if let Some(prev) = self.at {
             // Carry velocity while tracking, but brake independently on
             // each axis when the outline lands flush with a card.
-            let spring = Some(Spring::new(92.0, 1.0));
+            let spring = Some(Spring::new(118.0, 1.0));
             for (axis, from, to, travel) in [(h!("Offset.X"), prev.x, r.x, offset.0), (h!("Offset.Y"), prev.y, r.y, offset.1)] {
                 if from != to {
-                    smooth_compose::glass::go_at(&self.root, axis, None, to - k, spring, Duration::ZERO, (travel == 0).then_some(0.0))?;
+                    let brake = (travel.abs() <= views::switcher::REST).then_some(0.0);
+                    smooth_compose::glass::go_at(&self.root, axis, None, to - k, spring, Duration::ZERO, brake)?;
                 }
             }
         }

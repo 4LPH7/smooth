@@ -7,14 +7,16 @@ use smooth_core::{rect, Rect};
 const PAD: f32 = 16.0;
 const HEAD: f32 = 32.0;
 const GAP: f32 = 8.0;
+pub const REST: i8 = 6;
 
-/// Follow the finger within the selected cell. A step lands at 70% of a
-/// pitch, so even just before crossing, the choice on lift stays nearest.
+/// Mirror the same curve around the halfway mark. Changing the selected
+/// card must not move the outline when the finger hasn't moved.
 /// The spots are already mirrored for RTL. Motion here is in screen space.
 pub fn follow(card: Rect, panel: Rect, (x, y): (i8, i8)) -> Rect {
     let pull = |p: i8, pitch: f32| {
-        let t = ((p.unsigned_abs() as f32 - 8.0) / 62.0).clamp(0.0, 1.0);
-        p.signum() as f32 * pitch * 0.47 * t * t * (2.0 - t)
+        let rest = REST as f32;
+        let t = ((p.unsigned_abs() as f32 - rest) / (100.0 - 2.0 * rest)).clamp(0.0, 1.0);
+        p.signum() as f32 * pitch * t * t * (3.0 - 2.0 * t)
     };
     let dx = pull(x, card.w + GAP);
     let dy = pull(y, card.h + GAP);
@@ -80,29 +82,29 @@ pub fn drag(n: usize, selected: usize, ctx: Ctx, rtl: bool, offset: &mut (i8, i8
     }
     let cols = grid(n, ctx).0;
     let dir = if rtl { -1 } else { 1 };
-    // Cross at 70% of a pitch. Keep the remainder for smooth reversals
-    // between cards, but pin the outline flush at an outside edge.
+    // Clamp physical travel before choosing a card. The 46–54% band
+    // prevents selection chatter without holding back the outline.
     let axis = |distance: i32, at: usize, end: usize| {
-        let steps = distance.signum() * ((distance.abs() + 30) / 100);
-        let next = (at as i32 + steps).clamp(0, end as i32) as usize;
-        let pinned = (next == 0 && distance < 0) || (next == end && distance > 0);
-        (next, if pinned { 0 } else { (distance - steps * 100) as i8 })
+        let d = distance.clamp(-(at as i32) * 100, (end - at) as i32 * 100);
+        let steps = d.signum() * ((d.abs() + 46) / 100);
+        ((at as i32 + steps) as usize, (d - steps * 100) as i8)
     };
     let from = selected / cols;
     let (to, mut y) = axis(offset.1 as i32 + dy, from, (n - 1) / cols);
     let base = if to == from { selected } else { row_in_grid(n, selected, to as i32 - from as i32, cols) };
     let first = to * cols;
     let (column, mut x) = axis((offset.0 as i32 + dx) * dir, base - first, (n - first).min(cols) - 1);
-    let next = first + column;
-    // Reject slight cross-axis drift only on a real card crossing.
-    if next != base && to == from && y.abs() < 30 {
+    x *= dir as i8;
+    // Ignore small perpendicular drift during a straight swipe. At a
+    // blocked edge the free axis must still respond to a diagonal push.
+    let drift = |prev: i8, next: i8, minor: i32, major: i32| prev.abs() <= REST && next.abs() < 30 && minor.abs() * 5 <= major.abs() * 2;
+    if to == from && (first + column != base || x != offset.0) && drift(offset.1, y, dy, dx) {
         y = 0;
-    }
-    if next == base && to != from && x.abs() < 30 {
+    } else if first + column == base && (to != from || y != offset.1) && drift(offset.0, x, dx, dy) {
         x = 0;
     }
-    *offset = (x * dir as i8, y);
-    next
+    *offset = (x, y);
+    first + column
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
@@ -225,7 +227,7 @@ mod tests {
         let card = rect(454., 313., 322., 230.);
         assert_eq!(follow(card, panel, (0, 0)), card);
         let mut last = card;
-        for i in 9..=70 {
+        for i in 7..=49 {
             let r = follow(card, panel, (i, -i));
             assert!(r.x > last.x && r.y < last.y && r.contains(card.cx(), card.cy()));
             last = r;
@@ -233,6 +235,26 @@ mod tests {
         let edge = rect(120., 70., card.w, card.h);
         let r = follow(edge, panel, (-70, -70));
         assert_eq!(r, edge);
+    }
+    #[test]
+    fn crossing_a_card_in_either_direction_never_jumps_or_wraps() {
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920., h: 1080. };
+        let panel = rect(0., 0., 692., 270.);
+        let first = rect(20., 20., 322., 230.);
+        let mut at = 0;
+        let mut offset = (0, 0);
+        let mut x = first.x;
+        for dx in [1, -1] {
+            for _ in 0..100 {
+                at = drag(2, at, ctx, false, &mut offset, (dx, 0));
+                let card = first.offset(at as f32 * 330., 0.);
+                let next = follow(card, panel, offset).x;
+                assert!((0.0..=6.0).contains(&((next - x) * dx as f32)));
+                x = next;
+            }
+            assert_eq!(offset, (0, 0));
+            assert_eq!(x, if dx > 0 { 350. } else { 20. });
+        }
     }
     #[test]
     fn drag_stops_at_every_corner_and_reverses_without_stored_travel() {
