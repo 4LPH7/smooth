@@ -211,11 +211,11 @@ impl Motion {
     /// Coming over the edge of the screen. `near` is 1 at the pointer and falls to 0 far from it:
     /// what is close swings the most, so the bar looks fullest where the pointer is.
     pub fn emerge(&self, near: f32) -> Option<Spring> {
-        self.spring(27.0 + 5.0 * near, 0.80 - 0.22 * near)
+        self.spring(23.0 + 4.0 * near, 0.78 - 0.24 * near)
     }
     /// Going back over it.
     pub fn sink(&self) -> Option<Spring> {
-        self.spring(29.0, 1.0)
+        self.spring(18.0, 1.0)
     }
     /// The run-up before that: how fast it sets out the other way, as a part of the whole way each second. With the spring it
     /// gets faster, so it goes equally far back at any speed. What is close to the pointer goes further, and nothing where
@@ -225,7 +225,7 @@ impl Motion {
     }
     /// How long that can be seen.
     pub fn sinking(&self) -> Duration {
-        self.time(162.0)
+        self.time(260.0)
     }
     /// When the wave that starts at the pointer gets `far` away from it.
     pub fn wave(&self, far: f32) -> Duration {
@@ -233,30 +233,30 @@ impl Motion {
     }
     /// Something small that was let go, or has just appeared.
     pub fn bounce(&self) -> Option<Spring> {
-        self.spring(27.0, 0.45)
+        self.spring(25.0, 0.42)
     }
     /// What hangs on the pointer swings back.
     pub fn swing(&self) -> Option<Spring> {
-        self.spring(15.0, 0.52)
+        self.spring(13.0, 0.5)
     }
     /// One hop of an icon, from the ground to the ground.
     pub fn hop(&self) -> Duration {
         if self.style == Style::Calm {
             Duration::ZERO
         } else {
-            self.time(500.0)
+            self.time(520.0)
         }
     }
     /// Light spreading from a click.
     pub fn bloom(&self) -> Duration {
-        self.time(360.0)
+        self.time(420.0)
     }
     /// A picture on its way across the screen; not at all for those who like it calm.
     pub fn flight(&self) -> Duration {
         if self.style == Style::Calm {
             Duration::ZERO
         } else {
-            self.time(520.0)
+            self.time(560.0)
         }
     }
     /// Hover and press feedback drawn by the app itself.
