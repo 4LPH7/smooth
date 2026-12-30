@@ -247,6 +247,8 @@ pub struct Out {
     pub caret: Option<Rect>,
     /// The selection frame; it glides between places.
     pub ring: Option<(Rect, f32)>,
+    /// Selected segment on pages with a compositor-backed highlight.
+    pub segment: Option<Rect>,
     pub sprites: Vec<Sprite>,
     pub wave: Option<(Rect, Color)>,
     pub thumbs: Vec<(isize, Rect)>,
@@ -267,7 +269,7 @@ impl Out {
         self.sprites.iter_mut().for_each(|s| flip(&mut s.r));
         self.thumbs.iter_mut().for_each(|t| flip(&mut t.1));
         self.edits.iter_mut().for_each(|e| flip(&mut e.1));
-        self.pin_cells.iter_mut().chain(&mut self.leaves).chain(&mut self.caret).chain(&mut self.centre).for_each(flip);
+        self.pin_cells.iter_mut().chain(&mut self.leaves).chain(&mut self.caret).chain(&mut self.centre).chain(&mut self.segment).for_each(flip);
         self.body.iter_mut().chain(&mut self.day).chain(&mut self.ring).for_each(|b| flip(&mut b.0));
         self.wave.iter_mut().for_each(|w| flip(&mut w.0));
         self.marquee.iter_mut().chain(&mut self.verse).for_each(|t| flip(&mut t.0));
@@ -280,6 +282,7 @@ pub struct Ui<'a, 'p> {
     pub c: Palette,
     pub out: Out,
     pub ctx: Ctx,
+    pub animate_segments: bool,
 }
 
 /// What depends on the screen the view is on.
@@ -302,7 +305,7 @@ pub enum Kind {
 impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
         p.mirror(st.rtl);
-        Ui { p, st, c: st.pal, out: Out::default(), ctx }
+        Ui { p, st, c: st.pal, out: Out::default(), ctx, animate_segments: false }
     }
     /// What the view declared, where it really is on the page. Until then all places count from the side where one begins to
     /// read; whoever paints afterwards means the real ones too.
@@ -455,7 +458,9 @@ impl<'a, 'p> Ui<'a, 'p> {
         for ((label, on, act), need) in items.iter().zip(need) {
             let cell = left.cut_left(if fair { even } else { need + spare });
             left.cut_left(3.0);
-            if *on {
+            if *on && self.animate_segments && self.c.edge.is_none() {
+                self.out.segment = Some(cell);
+            } else if *on {
                 self.p.fill(cell, 9.5, back);
             }
             self.center(label, cell.inset(4.0, 0.0), 12.5, if *on { 600 } else { 400 }, if *on { ink } else { self.c.dim });

@@ -131,6 +131,10 @@ fn no_words(ui: &mut Ui, list: Rect) {
 
 fn glass_card(ui: &Ui, r: Rect, radius: f32, rim_dark: f32, rim_light: f32) {
     let c = ui.c;
+    if c.edge.is_some() {
+        ui.card(r);
+        return;
+    }
     let top_tint = if c.dark { smooth_core::color::Color::WHITE.alpha(0.085) } else { smooth_core::color::Color::WHITE.alpha(0.62) };
     let bot_tint = if c.dark { smooth_core::color::Color::WHITE.alpha(0.048) } else { smooth_core::color::Color::WHITE.alpha(0.38) };
     ui.p.fill_gradient(r, radius, &[(0.0, top_tint), (1.0, bot_tint)], false);
@@ -146,8 +150,9 @@ pub fn draw(ui: &mut Ui) {
     let mut a = ui.p.area().inset(PAD, PAD);
     let mut head = a.cut_top(50.0);
     a.cut_top(12.0);
-    let set = head.cut_right(36.0);
-    ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
+    let set = head.cut_right(36.0).center(36.0, 36.0);
+    ui.plate(set, 18.0, c.well);
+    ui.icon_button(set, g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
     if let Some(r) = st.update.newer() {
         let b = head.cut_right(36.0).center(30.0, 30.0);
         ui.chosen(b, 15.0, 0.18);
@@ -155,6 +160,7 @@ pub fn draw(ui: &mut Ui) {
         ui.spot(b, &tr("Update to {}").replace("{}", &r.version.to_string()), 15.0, Act::Open(What::Update));
         head.cut_right(8.0);
     }
+    head.cut_right(10.0);
     let time = st.clock(minutes(st.now));
     let w = ui.p.measure(&time, 30.0, 600) + 6.0;
     ui.right(&time, head.cut_right(w), 30.0, 600, c.text);
@@ -177,10 +183,11 @@ pub fn draw(ui: &mut Ui) {
         a.cut_top(10.0);
     }
     if let (Some(on), Some(height)) = (tab(st), parts.list) {
-        let group = rect(a.x, a.y, a.w, height + if tabs(st).len() > 1 { 46. } else { 0. });
+        let tabs = tabs(st);
+        let group = rect(a.x, a.y, a.w, height + if tabs.len() > 1 { 46. } else { 0. });
         glass_card(ui, group, 16., 0.14, 0.5);
-        if tabs(st).len() > 1 {
-            let items: Vec<_> = tabs(st)
+        if tabs.len() > 1 {
+            let items: Vec<_> = tabs
                 .into_iter()
                 .map(|t| {
                     let (name, n) = match t {
@@ -192,14 +199,13 @@ pub fn draw(ui: &mut Ui) {
                     (if n > 0 { format!("{name}  {n}") } else { name.to_string() }, t == on, Act::Tab(t))
                 })
                 .collect();
-            ui.segments(a.cut_top(36.0), &items);
-            a.cut_top(10.0);
+            ui.segments(a.cut_top(46.0).inset(6.0, 5.0), &items);
         }
-        let mut list = a.cut_top(height);
+        let mut list = a.cut_top(height).inset(6.0, 0.0);
         a.cut_top(10.0);
         if on == Tab::Todo {
-            ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
             list.cut_bottom(6.0);
+            ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
         }
         let rows = rows(st, on);
         if on == Tab::Notes && rows > 0 {
@@ -275,18 +281,24 @@ fn media(ui: &mut Ui, r: Rect) {
         Act::App(id) => Act::Playing(id),
         other => other,
     });
-    ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(if c.dark { 0.30 } else { 0.22 })), (1.0, tint.alpha(if c.dark { 0.08 } else { 0.06 }))], true);
-    ui.p.stroke(r, 18.0, 0.75, tint.mix(c.rim.0, 0.55).alpha(if c.dark { 0.28 } else { 0.50 }));
-    let lip = rect(r.x + 18.0, r.y + 0.75, (r.w - 36.0).max(0.0), 0.75);
-    let peak = if c.dark { 0.24 } else { 0.72 };
-    ui.p.fill_gradient(
-        lip,
-        0.0,
-        &[(0.0, smooth_core::color::Color::WHITE.alpha(0.0)), (0.5, tint.mix(smooth_core::color::Color::WHITE, 0.72).alpha(peak)), (1.0, smooth_core::color::Color::WHITE.alpha(0.0))],
-        true,
-    );
+    if c.edge.is_some() {
+        ui.card(r);
+    } else {
+        ui.p.fill_gradient(r, 18.0, &[(0.0, tint.alpha(if c.dark { 0.30 } else { 0.22 })), (1.0, tint.alpha(if c.dark { 0.08 } else { 0.06 }))], true);
+        ui.p.stroke(r, 18.0, 0.75, tint.mix(c.rim.0, 0.55).alpha(if c.dark { 0.28 } else { 0.50 }));
+        let lip = rect(r.x + 18.0, r.y + 0.75, (r.w - 36.0).max(0.0), 0.75);
+        let peak = if c.dark { 0.24 } else { 0.72 };
+        ui.p.fill_gradient(
+            lip,
+            0.0,
+            &[(0.0, smooth_core::color::Color::WHITE.alpha(0.0)), (0.5, tint.mix(smooth_core::color::Color::WHITE, 0.72).alpha(peak)), (1.0, smooth_core::color::Color::WHITE.alpha(0.0))],
+            true,
+        );
+    }
     let mut a = r.inset(12.0, 12.0);
-    let seek = a.cut_bottom(20.);
+    let mut seek = a.cut_bottom(20.);
+    // Use the lower padding for scrubbing without covering the transport buttons.
+    seek.h += 6.0;
     let cover = a.cut_left(72.0);
     match &st.cover {
         Some(k) => ui.p.image(&k.1, cover, 13.0, 1.0),
@@ -351,9 +363,11 @@ fn media(ui: &mut Ui, r: Rect) {
         ui.right(&ends[1], row.cut_right(w), 11.5, 400, c.dim);
         let line = row;
         let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
-        let v = (now / t.duration) as f32;
+        let v = (now / t.duration).clamp(0.0, 1.0) as f32;
         ui.p.fill(bar, 2.0, c.track);
-        ui.p.fill(ui.fixed(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), bar), 2.0, tint);
+        if v > 0.0 {
+            ui.p.fill(ui.fixed(rect(bar.x, bar.y, bar.w * v, 4.0), bar), 2.0, tint);
+        }
         if t.can_seek {
             ui.p.circle(ui.fixed(rect(bar.x + bar.w * v, bar.y, 0.0, 4.0), bar).x, bar.cy(), 5.0, tint.mix(c.text, 0.3));
             let s = ui.spot(line, tr("Position"), 0.0, Act::Slide(Slide::Seek));
@@ -427,7 +441,6 @@ pub(super) fn transport_keys(
 
 fn timer(ui: &mut Ui, r: Rect) {
     let (st, c) = (ui.st, ui.c);
-    ui.card(r);
     let mut a = r.inset(10.0, 9.0);
     if let Some(t) = &st.timer {
         let (time, full) = t.shown();
@@ -462,10 +475,11 @@ fn timer(ui: &mut Ui, r: Rect) {
             a.cut_right(6.0);
         }
     }
+    ui.icon_button(a.cut_left(34.0), g::TIMER, tr("Stopwatch"), Act::Stopwatch);
     ui.spot(a, tr("Set a timer"), 10.0, Act::Field(Field::Timer)).role = Role::Field;
-    ui.icon_button(a.cut_left(24.0).center(28.0, 28.0), g::TIMER, tr("Stopwatch"), Act::Stopwatch).tip = Some(tr("Stopwatch").into());
     a.cut_left(4.0);
-    ui.edit(a, Field::Timer, tr("Timer: 1h 30…"), 13.0);
+    let hint = if st.field == Some(Field::Timer) { tr("Timer: 1h 30…") } else { tr("Timer") };
+    ui.edit(a, Field::Timer, hint, 13.0);
 }
 
 fn rows(st: &State, t: Tab) -> usize {
@@ -478,7 +492,7 @@ fn rows(st: &State, t: Tab) -> usize {
 }
 fn row_height(t: Tab) -> f32 {
     match t {
-        Tab::Stash => 46.0,
+        Tab::Stash => 44.0,
         Tab::Todo => 36.0,
         Tab::Notes => 62.0,
         Tab::Lyrics => 34.0,
@@ -749,6 +763,23 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn home_highlight_matches_the_active_tab_in_both_directions() {
+        let easel = Easel::new();
+        let (ctx, mut st) = (screen(1080.0), state());
+        for rtl in [false, true] {
+            st.rtl = rtl;
+            for tab in tabs(&st) {
+                st.tab = tab;
+                let out = easel.draw(&st, ctx, size(&st, ctx), |ui| {
+                    ui.animate_segments = true;
+                    draw(ui);
+                });
+                let active = out.spots.iter().find(|s| matches!(s.act, Act::Tab(t) if t == tab) && s.role == Role::Radio(true)).unwrap();
+                assert_eq!(out.segment, Some(active.r));
+            }
+        }
+    }
     #[test]
     fn many_notifications_do_not_push_the_button_to_clear_them_out_of_sight() {
         let easel = Easel::new();

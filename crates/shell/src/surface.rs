@@ -477,6 +477,7 @@ pub struct Page {
     /// The list of the day, which scrolls apart from the other one.
     day: Option<Body>,
     hover: Option<Frame>,
+    segment: Option<Frame>,
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
@@ -517,6 +518,7 @@ impl Page {
             body: None,
             day: None,
             hover: None,
+            segment: None,
             ring: None,
             focus: None,
             caret: None,
@@ -614,7 +616,7 @@ impl Page {
             glass.pin(&self.root, p.w, p.h)?;
             glass.pin(&self.above, p.w, p.h)?;
             // These are as large as the page.
-            for f in [self.hover.take(), self.ring.take(), self.focus.take()].into_iter().flatten() {
+            for f in [self.hover.take(), self.ring.take(), self.focus.take(), self.segment.take()].into_iter().flatten() {
                 self.drop_part(&f.visual);
             }
         }
@@ -630,6 +632,7 @@ impl Page {
         let mut out = Out::default();
         self.chrome.paint(at.w, at.h, k, |p| {
             let mut ui = Ui::new(p, cx.st, cx.ctx);
+            ui.animate_segments = matches!(w, What::Home | What::Clips) && !cx.motion.reduced;
             views::draw(&mut ui, w);
             out = ui.done();
         })?;
@@ -662,6 +665,16 @@ impl Page {
     fn parts(&mut self, cx: &Cx, soft: bool) -> Result<()> {
         let (k, pal, kids) = (cx.scale, &cx.st.pal, self.stage.Children()?);
         let area = (self.size.w, self.size.h);
+        if let Some(r) = self.out.segment {
+            if self.segment.is_none() {
+                let f = Frame::new(cx.gfx, area, 0.0, pal.raised)?;
+                kids.InsertBelow(&f.visual, &self.chrome.visual)?;
+                self.segment = Some(f);
+            }
+            self.segment.as_ref().unwrap().go(px(r, k), 9.5 * k, cx.motion.slide(), Duration::ZERO)?;
+        } else if let Some(f) = self.segment.take() {
+            self.drop_part(&f.visual);
+        }
         match self.out.ring {
             Some((r, q)) => {
                 if self.ring.is_none() {
@@ -1187,6 +1200,17 @@ impl Page {
         }
         Ok(())
     }
+    fn slide_in(&self, motion: Motion, dx: f32) -> Result<()> {
+        if !motion.reduced {
+            for v in [&self.stage, &self.above_stage] {
+                fade(v, Some(0.0), 1.0, motion.content_in(), Duration::ZERO)?;
+                if dx != 0.0 {
+                    go(v, h!("Offset.X"), Some(dx), 0.0, motion.slide(), Duration::ZERO)?;
+                }
+            }
+        }
+        Ok(())
+    }
     fn leave(&self, time: Duration, slide: Option<Spring>, drift: (f32, f32)) -> Result<()> {
         fade(&self.root, None, 0.0, time, Duration::ZERO)?;
         fade(&self.above, None, 0.0, time, Duration::ZERO)?;
@@ -1293,7 +1317,7 @@ impl Surface {
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {
         let key = views::key(cx.st, what, cx.ctx.monitor);
         let mut change = views::change(&self.key, &key);
-        let shift = views::shift(&self.key, &key);
+        let shift = views::shift(&self.key, &key, cx.st.rtl);
         let other = self.what != *what;
         // The words of a bubble that stays where it is simply change.
         let stays = matches!(what, What::Tip(_)) && (self.rect.cx() - r.cx()).abs() < 1.0 && self.rect.y == r.y;
@@ -1330,7 +1354,15 @@ impl Surface {
             // The pages change places even if they do not move: one of them would stay for good.
             // Level feedback should already be legible on its first frame.
             let level = matches!(what, What::Island(Island::Pill)) && matches!(cx.st.pill(cx.ctx.monitor), Pill::Volume | Pill::Light);
-            let entered = if level { fade(&next.root, Some(0.45), 1.0, out, Duration::ZERO) } else { next.enter(cx.motion, self.glass.anchor()) };
+            let entered = if level {
+                fade(&next.root, Some(0.45), 1.0, out, Duration::ZERO)
+            } else if matches!(what, What::Quick(_) | What::Start) {
+                // Keep text at its final scale while navigating or starting a search.
+                let (dx, _) = shift_offset(shift, 12. * cx.scale, 0.);
+                next.slide_in(cx.motion, dx)
+            } else {
+                next.enter(cx.motion, self.glass.anchor())
+            };
             let was = std::mem::replace(&mut self.page, next);
             let left = was.leave(out, cx.motion.slide(), shift_offset(shift, -10. * cx.scale, -7. * cx.scale));
             self.old.push((was, Instant::now() + out));

@@ -181,11 +181,11 @@ pub fn change(old: &Key, new: &Key) -> Change {
 }
 
 /// Direction between two keys belonging to the same navigation group.
-pub fn shift(old: &Key, new: &Key) -> Shift {
+pub fn shift(old: &Key, new: &Key, rtl: bool) -> Shift {
     if old.group.is_empty() || old.group != new.group || old.axis != new.axis || old.index == new.index {
         return Shift::None;
     }
-    let forward = new.index > old.index;
+    let forward = (new.index > old.index) != (rtl && old.axis == Axis::Horizontal);
     match (old.axis, forward) {
         (Axis::Vertical, true) => Shift::Up,
         (Axis::Vertical, false) => Shift::Down,
@@ -350,6 +350,9 @@ mod tests {
         st.tab = Tab::Todo;
         let todo = key(&st, &What::Home, 0);
         assert_eq!(change(&home, &todo), Change::Content);
+        assert_eq!(shift(&home, &todo, false), Shift::Left);
+        assert_eq!(shift(&home, &todo, true), Shift::Right);
+        assert_eq!(shift(&todo, &home, true), Shift::Left);
         st.month = true;
         assert_eq!(change(&todo, &key(&st, &What::Home, 0)), Change::InPlace);
         assert_eq!(change(&key(&st, &What::Settings(Page::General), 0), &key(&st, &What::Settings(Page::Look), 0)), Change::Content);
