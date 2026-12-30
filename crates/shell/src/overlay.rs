@@ -65,10 +65,10 @@ pub fn grows_from(st: &State, w: &What) -> Option<Island> {
 }
 /// Whether a panel that could grow out of an island opens beside the bar instead. Start can do so on its own.
 pub fn floats(st: &State, w: &What) -> bool {
-    panel_owner(w).is_some() && (droplet_panel(w) || st.cfg.bar.floats() || *w == What::Start && st.cfg.search.start_at != StartAt::Pill)
+    panel_owner(w).is_some() && (primary_panel(w) || st.cfg.bar.floats() || *w == What::Start && st.cfg.search.start_at != StartAt::Pill)
 }
 
-fn droplet_panel(w: &What) -> bool {
+fn primary_panel(w: &What) -> bool {
     matches!(w, What::Start | What::Home | What::Player | What::Quick(_))
 }
 
@@ -317,7 +317,6 @@ pub struct Overlay {
     /// What takes each of them over the edge and back.
     carriers: Vec<(Island, Carrier)>,
     pop: Option<Surface>,
-    pop_origin: Option<smooth_compose::Shape>,
     panel_glass: Option<smooth_compose::Glass>,
     sheet: Option<Surface>,
     menu: Option<Surface>,
@@ -413,7 +412,6 @@ impl Overlay {
             bar: vec![],
             carriers: vec![],
             pop: None,
-            pop_origin: None,
             panel_glass: None,
             sheet: None,
             menu: None,
@@ -858,12 +856,6 @@ impl Overlay {
         let popover = floating(&panel, false);
         let grows = if popover.as_ref().is_some_and(|p| centred(st, &p.what)) { (0.5, 0.5) } else { grow };
         let parent = menu.as_ref().map(rect_of);
-        let closing = self.pop_origin.take();
-        self.pop_origin = popover.as_ref().filter(|p| droplet_panel(&p.what) && !motion.reduced && !centred(st, &p.what)).map(|p| {
-            let (x, y) = p.from.center_point();
-            let (dx, dy) = edge.inward(p.from.w.min(p.from.h) * 0.5 + 10.);
-            smooth_compose::Shape { rect: px(rect(x + dx - 13., y + dy - 13., 26., 26.), self.scale), radius: 100. * self.scale }
-        });
         let slots = [
             (&mut self.pop, popover, grows),
             (&mut self.sheet, sheet, if at_bar { grow } else { (0.5, 0.5) }),
@@ -908,14 +900,14 @@ impl Overlay {
                         continue;
                     }
                     let mut make = || -> Result<Surface> {
-                        if let Some(i) = self.pop_origin.filter(|_| droplet_panel(&p.what) && !motion.reduced).and_then(|_| self.leaving.iter().position(|(s, c)| c.is_none() && s.what == p.what)) {
+                        if let Some(i) = self.leaving.iter().position(|(s, c)| c.is_none() && primary_panel(&p.what) && s.what == p.what) {
                             let (old, _) = self.leaving.remove(i);
                             self.panels.Children()?.Remove(&old.glass.root)?;
                             self.panel_glass = Some(old.into_glass());
                         }
-                        let s = if let Some(glass) = self.panel_glass.take_if(|_| droplet_panel(&p.what)) {
+                        let s = if let Some(glass) = self.panel_glass.take_if(|_| primary_panel(&p.what)) {
                             glass.glint_off(Duration::ZERO)?;
-                            Surface::with_glass(&cx, &self.style, glass, &p.what, r, anchor)?
+                            Surface::with_glass(&cx, glass, &p.what, r, anchor)?
                         } else {
                             Surface::new(&cx, &self.style, size, &p.what, r, anchor)?
                         };
@@ -949,43 +941,18 @@ impl Overlay {
                     };
                     // Alt+Tab has waited already, and somebody is waiting for it.
                     let time = if p.what == What::Switcher { motion.popover().mul_f32(0.4) } else { motion.popover() };
-                    if let Some(seed) = self.pop_origin.filter(|_| index == 0) {
-                        if s.glass.leaving() {
-                            note(s.glass.show_over(motion.content_out()));
-                        } else {
-                            let end = s.glass.target();
-                            note(s.glass.move_to(seed, None));
-                            note(s.glass.show());
-                            note(s.glass.move_to(end, motion.home_expand()));
-                        }
-                        if matches!(self.style.backdrop, Backdrop::Live) {
-                            note(s.glass.hold_backdrop(seed.rect));
-                        }
-                    } else {
-                        note(s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time));
-                    }
-                    if droplet_panel(&p.what) {
-                        note(s.page.cascade(&cx, &s.glass, true));
-                    }
+                    note(s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time));
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
                     let s = slot.take().unwrap();
-                    if droplet_panel(&s.what) {
-                        note(s.page.cascade(&cx, &s.glass, false));
-                    }
-                    if let Some(end) = closing.filter(|_| index == 0 && droplet_panel(&s.what)) {
-                        note(s.glass.move_to(end, motion.slide()));
-                        note(s.glass.collapse(motion.home(false)));
-                    } else {
-                        note(match s.what {
-                            What::StartFolder(_) => s.fold(motion, folder_icon),
-                            _ => match source(&s.what, &self.bar) {
-                                Some(to) => s.fold(motion, Some(to)),
-                                None => s.glass.pop_out(motion.popover().mul_f32(0.8)),
-                            },
-                        });
-                    }
+                    note(match s.what {
+                        What::StartFolder(_) => s.fold(motion, folder_icon),
+                        _ => match source(&s.what, &self.bar) {
+                            Some(to) => s.fold(motion, Some(to)),
+                            None => s.glass.pop_out(motion.popover().mul_f32(0.8)),
+                        },
+                    });
                     self.leaving.push((s, None));
                 }
                 (None, None) => {}
@@ -1633,7 +1600,7 @@ impl Overlay {
                 Some(c) => self.bars.Children().and_then(|k| k.Remove(&c.visual)),
                 None => self.panels.Children().and_then(|k| k.Remove(&s.glass.root)),
             };
-            if removed.is_ok() && droplet_panel(&s.what) {
+            if removed.is_ok() && primary_panel(&s.what) {
                 self.panel_glass = Some(s.into_glass());
             }
         }

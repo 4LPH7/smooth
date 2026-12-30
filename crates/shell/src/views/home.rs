@@ -166,29 +166,19 @@ pub fn draw(ui: &mut Ui) {
     }
     ui.text(&date, rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
-    let mut band_start = 0.;
-    let band = |ui: &mut Ui, from: &mut f32, end: f32| {
-        ui.out.bands.push((*from, end));
-        *from = end;
-    };
-    band(ui, &mut band_start, a.y - 5.);
     if parts.media {
         media(ui, a.cut_top(116.0));
         a.cut_top(10.0);
-        band(ui, &mut band_start, a.y - 5.);
     }
     if parts.timer {
         let timer_area = a.cut_top(52.0);
         glass_card(ui, timer_area, 16., 0.12, 0.45);
         timer(ui, timer_area);
         a.cut_top(10.0);
-        band(ui, &mut band_start, a.y - 5.);
     }
     if let (Some(on), Some(height)) = (tab(st), parts.list) {
-        ui.out.body_band = Some(ui.out.bands.len());
         let group = rect(a.x, a.y, a.w, height + if tabs(st).len() > 1 { 46. } else { 0. });
         glass_card(ui, group, 16., 0.14, 0.5);
-        band(ui, &mut band_start, group.bottom() + 5.);
         if tabs(st).len() > 1 {
             let items: Vec<_> = tabs(st)
                 .into_iter()
@@ -234,7 +224,6 @@ pub fn draw(ui: &mut Ui) {
         }
     }
     if st.cfg.home.calendar {
-        band(ui, &mut band_start, ui.p.area().h);
         calendar(ui, a, parts.events, None);
     }
 }

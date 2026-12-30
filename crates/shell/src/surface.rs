@@ -4,7 +4,7 @@ use crate::state::{Act, Field, Pill, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, push, soft_edges, BlurVeil, Caret, Frame, Lens, Marquee, ProgressiveBlur, Verse, Wave};
+use smooth_compose::parts::{glide, push, soft_edges, Caret, Frame, Lens, Marquee, Verse, Wave};
 use smooth_compose::play;
 use smooth_compose::reading::reads_rtl;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
@@ -127,7 +127,7 @@ fn hover(cx: &Cx, area: (f32, f32)) -> Result<Frame> {
 }
 
 impl Body {
-    fn new(cx: &Cx, host: &ContainerVisual, area: Rect, total: f32, day: Option<Date>, solid: bool) -> Result<Body> {
+    fn new(cx: &Cx, host: &ContainerVisual, area: Rect, total: f32, day: Option<Date>) -> Result<Body> {
         let c = &cx.gfx.compositor;
         let k = cx.scale;
         let a = px(area, k);
@@ -139,17 +139,6 @@ impl Body {
         clip.Children()?.InsertAtTop(&scroller)?;
         let hover = hover(cx, (a.w, total * k))?;
         scroller.Children()?.InsertAtTop(&hover.visual)?;
-        let _edge_blur = if !solid && total > area.h + 1.0 {
-            let tint = cx.st.pal.tint.0.alpha(cx.st.pal.tint.0.a * 0.85);
-            ProgressiveBlur::new(cx.gfx, &scroller.cast()?, (a.w, a.h), total * k, 42.0 * k, tint).ok().inspect(|pb| {
-                if let Ok(kids) = clip.Children() {
-                    let _ = kids.InsertAtTop(&pb.top);
-                    let _ = kids.InsertAtTop(&pb.bottom);
-                }
-            })
-        } else {
-            None
-        };
         let thumb = c.CreateSpriteVisual()?;
         thumb.SetBrush(&c.CreateColorBrushWithColor(smooth_compose::glass::ui_color(cx.st.pal.faint))?)?;
         thumb.SetOpacity(0.0)?;
@@ -475,22 +464,11 @@ fn shift_offset(s: views::Shift, hx: f32, hy: f32) -> (f32, f32) {
     }
 }
 
-/// Work in page coordinates so adding a section never pushes the last fade past removal.
-fn band_timing(total: Duration, h: f32, top: f32, bottom: f32, bar_below: bool, opening: bool) -> (Duration, Duration) {
-    let distance = if bar_below == opening { h - bottom } else { top };
-    let stagger = total.mul_f32(if opening { 0.32 } else { 0.40 });
-    (stagger.mul_f32((distance / h.max(1.0)).clamp(0.0, 1.0)), total - stagger)
-}
-
 /// One content of the glass. Another panel is a new page fading/gliding in; another list under the
 /// same chrome keeps this page and slides/cross-fades only the list.
 pub struct Page {
     root: ContainerVisual,
     stage: ContainerVisual,
-    /// Optional container holding sliced `chrome` bands for bottom-to-top cascading reveals.
-    bands_host: ContainerVisual,
-    bands: Vec<(ContainerVisual, SpriteVisual, f32, f32)>,
-    body_band: Option<usize>,
     above: ContainerVisual,
     above_stage: ContainerVisual,
     chrome: Layer,
@@ -509,7 +487,6 @@ pub struct Page {
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,
     turned: bool,
-    solid: bool,
     /// Follows the pointer, so it is not told where to be.
     pub held: Option<String>,
     pub out: Out,
@@ -521,14 +498,11 @@ fn ring_spring(follow: Option<Spring>, has_thumbs: bool) -> Option<Spring> {
 }
 
 impl Page {
-    fn new(cx: &Cx, glass: &Glass, solid: bool) -> Result<Page> {
+    fn new(cx: &Cx, glass: &Glass) -> Result<Page> {
         let c = &cx.gfx.compositor;
-        let (root, stage, bands_host, above, above_stage) =
-            (c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?);
+        let (root, stage, above, above_stage) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         let chrome = cx.gfx.layer()?;
         stage.Children()?.InsertAtTop(&chrome.visual)?;
-        bands_host.SetIsVisible(false)?;
-        stage.Children()?.InsertAtTop(&bands_host)?;
         root.Children()?.InsertAtTop(&stage)?;
         above.Children()?.InsertAtTop(&above_stage)?;
         glass.content.Children()?.InsertAtTop(&root)?;
@@ -536,9 +510,6 @@ impl Page {
         Ok(Page {
             root,
             stage,
-            bands_host,
-            bands: vec![],
-            body_band: None,
             above,
             above_stage,
             chrome,
@@ -555,118 +526,15 @@ impl Page {
             sprites: HashMap::new(),
             gone: vec![],
             turned: false,
-            solid,
             held: None,
             out: Out::default(),
         })
     }
 
-    fn body_host(&self) -> &ContainerVisual {
-        self.body_band.and_then(|i| self.bands.get(i)).map_or(&self.stage, |b| &b.0)
-    }
-
     fn drop_part(&self, v: &impl Interface) {
         if let Ok(v) = v.cast::<Visual>() {
             let _ = self.stage.Children().and_then(|c| c.Remove(&v));
-            for (cv, _, _, _) in &self.bands {
-                let _ = cv.Children().and_then(|c| c.Remove(&v));
-            }
         }
-    }
-
-    /// Partition `chrome`'s single painted surface across clipped band visuals so Home sections
-    /// can cascade in and out at zero extra repaint or memory cost.
-    fn sync_bands(&mut self, cx: &Cx) -> Result<()> {
-        let wanted = &self.out.bands;
-        if wanted.is_empty() {
-            if !self.bands.is_empty() {
-                let kids = self.bands_host.Children()?;
-                for (cv, _, _, _) in self.bands.drain(..) {
-                    let _ = kids.Remove(&cv);
-                }
-                self.bands_host.SetIsVisible(false)?;
-                self.chrome.visual.SetIsVisible(true)?;
-                self.body_band = None;
-            }
-            return Ok(());
-        }
-        let c = &cx.gfx.compositor;
-        let k = cx.scale;
-        let (pw, ph) = (self.size.w, self.size.h);
-        self.bands_host.SetSize(Vector2 { X: pw, Y: ph })?;
-        let same_shape = self.bands.len() == wanted.len() && self.bands.iter().zip(wanted).all(|(b, (y0, y1))| (b.2 - y0).abs() < 0.5 && (b.3 - y1).abs() < 0.5);
-        if !same_shape {
-            let body_clip = self.body.as_ref().map(|b| b.clip.clone());
-            if let Some(clip) = &body_clip {
-                self.drop_part(clip);
-            }
-            let kids = self.bands_host.Children()?;
-            for (cv, _, _, _) in self.bands.drain(..) {
-                let _ = kids.Remove(&cv);
-            }
-            for &(y0, y1) in wanted {
-                let cv = c.CreateContainerVisual()?;
-                cv.SetSize(Vector2 { X: pw, Y: ph })?;
-                let sp = c.CreateSpriteVisual()?;
-                sp.SetSize(Vector2 { X: pw, Y: ph })?;
-                sp.SetBrush(self.chrome.brush())?;
-                let clip = c.CreateInsetClip()?;
-                clip.SetTopInset((y0 * k).round().clamp(0.0, ph))?;
-                clip.SetBottomInset((ph - (y1 * k).round()).clamp(0.0, ph))?;
-                sp.SetClip(&clip)?;
-                cv.Children()?.InsertAtTop(&sp)?;
-                kids.InsertAtTop(&cv)?;
-                self.bands.push((cv, sp, y0, y1));
-            }
-            self.body_band = self.out.body_band;
-            if let Some(clip) = body_clip {
-                let _ = self.body_host().Children().and_then(|k| k.InsertAtTop(&clip));
-            }
-        } else {
-            self.body_band = self.out.body_band;
-        }
-        self.chrome.visual.SetIsVisible(false)?;
-        self.bands_host.SetIsVisible(true)
-    }
-
-    /// Follow the glass edge, with slightly more travel for sections further from the bar.
-    pub fn cascade(&self, cx: &Cx, glass: &Glass, opening: bool) -> Result<()> {
-        let total = cx.motion.home(opening);
-        let bottom = glass.anchor().1 >= 0.5;
-        // The page still dissolves on devices without backdrop effects.
-        let _ = glass.sweep(opening, total);
-        if total.is_zero() {
-            return if opening { Ok(()) } else { self.leave(total, None, (0.0, 0.0)) };
-        }
-        if opening {
-            glass.reveal_content(if self.bands.is_empty() { &self.root } else { &self.bands_host })?;
-        }
-        let direction = if bottom { 1.0 } else { -1.0 };
-        let amplitude = if cx.motion.style == smooth_motion::Style::Calm { 0.45 } else { 1.0 };
-        let h = self.size.h / cx.scale;
-        for (cv, _, y0, y1) in &self.bands {
-            let (delay, duration) = band_timing(total, h, *y0, *y1, bottom, opening);
-            let distance = if bottom { h - y1 } else { *y0 };
-            let depth = (distance / h).clamp(0.0, 1.0);
-            // Let each section settle with its fade, without a trailing spring.
-            let dy = direction * (5.0 + 9.0 * depth) * amplitude * cx.scale;
-            let visual: Visual = cv.cast()?;
-            if opening {
-                smooth_compose::glass::tween(&visual, h!("Offset.Y"), Some(dy), 0.0, duration, delay)?;
-                fade(cv, Some(0.0), 1.0, duration, delay)?;
-            } else {
-                smooth_compose::glass::tween(&visual, h!("Offset.Y"), None, dy, duration, delay)?;
-                fade(cv, None, 0.0, duration, delay)?;
-            }
-        }
-        if !opening {
-            fade(&self.above, None, 0.0, total, Duration::ZERO)?;
-            // Hover and focus frames are siblings of the bands.
-            for f in [&self.hover, &self.focus, &self.ring].into_iter().flatten() {
-                f.hide(cx.motion.content_out())?;
-            }
-        }
-        Ok(())
     }
 
     /// The scrolled part a place is in.
@@ -692,16 +560,9 @@ impl Page {
         let mut b = match was {
             Some(b) if !swap && b.area == area && b.total == total && b.day == day => b,
             was => {
-                let mut b = Body::new(cx, if day.is_some() { &self.stage } else { self.body_host() }, area, total, day, self.solid)?;
+                let mut b = Body::new(cx, &self.stage, area, total, day)?;
                 if swap {
                     b.scroll = 0.0;
-                    if !self.solid && !cx.motion.content_in().is_zero() {
-                        let sigma = 6. * cx.scale;
-                        if let Ok(veil) = BlurVeil::new(cx.gfx, (area.w * cx.scale, area.h * cx.scale), sigma) {
-                            b.clip.Children()?.InsertBelow(&veil.visual, &b.thumb)?;
-                            veil.clear(sigma, cx.motion.content_in().mul_f32(1.35))?;
-                        }
-                    }
                     let (dx, dy) = shift_offset(shift.unwrap_or(views::Shift::None), 12. * cx.scale, 9. * cx.scale);
                     glide(&b.scroller, dx, dy, None)?;
                     glide(&b.scroller, 0., 0., cx.motion.slide())?;
@@ -738,7 +599,7 @@ impl Page {
                 go(&old.scroller, h!("Offset.Y"), None, base + dy, Some(slide), Duration::ZERO)?;
             }
         }
-        let host = self.body_host().clone();
+        let host = self.stage.clone();
         self.gone.push((host, old.clip.cast()?, Instant::now() + out));
         Ok(())
     }
@@ -773,7 +634,6 @@ impl Page {
             out = ui.done();
         })?;
         self.out = out;
-        self.sync_bands(cx)?;
         self.parts(cx, soft)?;
         self.sprites(cx)?;
         let (body, day) = (self.body.take(), self.day.take());
@@ -1181,7 +1041,7 @@ impl Page {
             Some((Place::Chrome(_), r, q)) => {
                 if self.hover.is_none() {
                     let f = hover(cx, (self.size.w, self.size.h))?;
-                    self.stage.Children()?.InsertAbove(&f.visual, &if self.bands.is_empty() { self.chrome.visual.cast::<Visual>()? } else { self.bands_host.cast::<Visual>()? })?;
+                    self.stage.Children()?.InsertAbove(&f.visual, &self.chrome.visual)?;
                     self.hover = Some(f);
                 }
                 let f = self.hover.as_ref().unwrap();
@@ -1366,7 +1226,6 @@ pub struct Surface {
     pub glass: Glass,
     pub page: Page,
     old: Vec<(Page, Instant)>,
-    solid: bool,
     /// Where it is or is heading, in units of the interface.
     pub rect: Rect,
 }
@@ -1379,15 +1238,12 @@ impl Surface {
             glass.over()?;
         }
         glass.style(style, &cx.st.pal)?;
-        Self::with_glass(cx, style, glass, what, r, anchor)
+        Self::with_glass(cx, glass, what, r, anchor)
     }
-    pub fn with_glass(cx: &Cx, style: &GlassStyle, glass: Glass, what: &What, r: Rect, anchor: (f32, f32)) -> Result<Surface> {
+    pub fn with_glass(cx: &Cx, glass: Glass, what: &What, r: Rect, anchor: (f32, f32)) -> Result<Surface> {
         glass.set_anchor(anchor.0, anchor.1)?;
-        let solid = matches!(style.backdrop, smooth_compose::Backdrop::Solid);
-        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what, cx.ctx.monitor), swapped: false, page: Page::new(cx, &glass, solid)?, glass, old: vec![], solid, rect: r };
-        // Retarget a closing lens directly, preserving its velocity.
-        let spring = if s.glass.leaving() { cx.motion.home_expand() } else { None };
-        s.glass.move_to(s.shape(cx, r), spring)?;
+        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what, cx.ctx.monitor), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
+        s.glass.move_to(s.shape(cx, r), None)?;
         s.page.paint(cx, &s.glass, what, r, None)?;
         Ok(s)
     }
@@ -1454,7 +1310,7 @@ impl Surface {
         } else if change == views::Change::Page {
             self.key = key;
             let ring = self.page.ring.as_ref().and_then(|f| f.at());
-            let mut next = Page::new(cx, &self.glass, self.solid)?;
+            let mut next = Page::new(cx, &self.glass)?;
             let mut fill = || -> Result<()> {
                 // The selection frame crosses over from the old page.
                 if let Some(at) = ring {
@@ -1487,12 +1343,11 @@ impl Surface {
     }
     /// Colours or sizes changed: start over, without a transition.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
-        self.solid = matches!(style.backdrop, smooth_compose::Backdrop::Solid);
         self.glass.style(style, &cx.st.pal)?;
         for (p, _) in self.old.drain(..) {
             p.remove(&self.glass);
         }
-        let mut next = Page::new(cx, &self.glass, self.solid)?;
+        let mut next = Page::new(cx, &self.glass)?;
         next.paint(cx, &self.glass, &self.what, self.rect, None).inspect_err(|_| next.remove(&self.glass))?;
         if let (Some(b), Some(old)) = (&mut next.body, &self.page.body) {
             b.resume(cx, &self.what, old.scroll).inspect_err(|_| next.remove(&self.glass))?;

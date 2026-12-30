@@ -173,15 +173,15 @@ impl Motion {
     }
     /// The pill growing into a panel, an island opening.
     pub fn panel(&self) -> Option<Spring> {
-        self.spring(20.0, 0.84)
+        self.spring(15.0, 0.78)
     }
     /// Shrinking back never overshoots: a bounce on the way out reads as a glitch.
     pub fn retreat(&self) -> Option<Spring> {
-        self.spring(26.0, 1.0)
+        self.spring(19.0, 1.0)
     }
     /// Selection rings, dragged things finding their place, icon magnification.
     pub fn follow(&self) -> Option<Spring> {
-        self.spring(28.0, 0.86)
+        self.spring(22.0, 0.82)
     }
     /// Directional transitions between sibling pages and tabs. Always critically damped so text stays sharp.
     pub fn slide(&self) -> Option<Spring> {
@@ -192,21 +192,13 @@ impl Motion {
         (self.spring(11.0, 0.85), self.time(240.0))
     }
     pub fn content_in(&self) -> Duration {
-        self.time(130.0)
+        self.time(150.0)
     }
     pub fn content_out(&self) -> Duration {
-        self.time(60.0)
-    }
-    /// A small overshoot is visible at the far edge of a large panel.
-    pub fn home_expand(&self) -> Option<Spring> {
-        self.spring(27.0, 0.96)
-    }
-    /// One clock for the Home sections, focus and reflection, including floating Home.
-    pub fn home(&self, opening: bool) -> Duration {
-        self.time(if opening { 230.0 } else { 165.0 })
+        self.time(80.0)
     }
     pub fn popover(&self) -> Duration {
-        self.time(120.0)
+        self.time(140.0)
     }
     /// Coming over the edge of the screen. `near` is 1 at the pointer and falls to 0 far from it:
     /// what is close swings the most, so the bar looks fullest where the pointer is.
@@ -345,22 +337,10 @@ mod tests {
     fn reduced_motion_is_instant() {
         let m = Motion { reduced: true, ..Default::default() };
         assert!(m.panel().is_none() && m.content_in().is_zero());
-        assert!(m.home_expand().is_none() && m.home(true).is_zero() && m.home(false).is_zero());
+        assert!(m.popover().is_zero() && m.slide().is_none());
         let mut a = Animated::new(0.0);
         a.go(Instant::now(), 5.0, m.panel());
         assert_eq!(a.value(Instant::now()), 5.0);
-    }
-
-    #[test]
-    fn large_panels_settle_with_the_reveal() {
-        for speed in [Speed::Relaxed, Speed::Normal, Speed::Snappy] {
-            let m = Motion { speed, ..Default::default() };
-            let open = m.home_expand().unwrap();
-            let (width, _) = open.sample(0.0, 0.0, 1.0, m.home(true).as_secs_f32());
-            assert!(width >= 0.99 && open.overshoot() < 0.001);
-            let (left, _) = m.slide().unwrap().sample(1.0, 0.0, 0.0, m.home(false).as_secs_f32());
-            assert!((0.0..0.05).contains(&left));
-        }
     }
 
     #[test]
