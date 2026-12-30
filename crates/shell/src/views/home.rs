@@ -187,6 +187,7 @@ pub fn draw(ui: &mut Ui) {
         let group = rect(a.x, a.y, a.w, height + if tabs.len() > 1 { 46. } else { 0. });
         glass_card(ui, group, 16., 0.14, 0.5);
         if tabs.len() > 1 {
+            ui.out.tab_band = Some((group.y - 1., group.bottom() + 1.));
             let items: Vec<_> = tabs
                 .into_iter()
                 .map(|t| {
@@ -763,6 +764,33 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn tab_changes_leave_every_pixel_outside_the_card_unchanged() {
+        let easel = Easel::new();
+        let (ctx, mut st) = (screen(1080.), state());
+        st.notes = notes(2);
+        let (w, h) = size(&st, ctx);
+        let mut previous = None;
+        for tab in tabs(&st) {
+            st.tab = tab;
+            let mut band = None;
+            let mut pixels = easel
+                .gfx
+                .offscreen(w as u32, h as u32, 1., |p| {
+                    let mut ui = Ui::new(p, &st, ctx);
+                    draw(&mut ui);
+                    band = ui.done().tab_band;
+                })
+                .unwrap();
+            let (top, bottom) = band.unwrap();
+            let stride = w as usize * 4;
+            pixels.drain(top as usize * stride..bottom as usize * stride);
+            if let Some(old) = previous {
+                assert!(old == pixels, "unexpected change outside {band:?} on {tab:?}");
+            }
+            previous = Some(pixels);
+        }
+    }
     #[test]
     fn home_highlight_matches_the_active_tab_in_both_directions() {
         let easel = Easel::new();

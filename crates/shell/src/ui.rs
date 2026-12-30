@@ -249,6 +249,8 @@ pub struct Out {
     pub ring: Option<(Rect, f32)>,
     /// Selected segment on pages with a compositor-backed highlight.
     pub segment: Option<Rect>,
+    /// Top and bottom of Home's tab card, in page coordinates.
+    pub tab_band: Option<(f32, f32)>,
     pub sprites: Vec<Sprite>,
     pub wave: Option<(Rect, Color)>,
     pub thumbs: Vec<(isize, Rect)>,
@@ -658,7 +660,7 @@ pub mod tests {
 
     /// Draws views out of sight, to see what they record.
     pub struct Easel {
-        gfx: Rc<smooth_compose::Gfx>,
+        pub(crate) gfx: Rc<smooth_compose::Gfx>,
         _queue: DispatcherQueueController,
     }
     impl Easel {

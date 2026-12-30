@@ -380,11 +380,14 @@ impl App {
             }
             Act::Tab(t) => {
                 self.set_field(None);
+                let lyrics = self.st.tab == Tab::Lyrics || t == Tab::Lyrics;
                 self.st.tab = t;
                 if self.screen(at.monitor).is_some_and(|s| crate::views::crowded_out(&self.st, s.ctx)) {
                     self.st.month = false;
+                    self.dirty |= topic::VIEW;
                 }
-                self.dirty |= topic::VIEW;
+                // Lyrics also changes the button on the music card.
+                self.dirty |= if lyrics { topic::VIEW } else { topic::TAB };
             }
             Act::Only(key) => {
                 self.st.only = key;

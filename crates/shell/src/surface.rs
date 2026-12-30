@@ -608,9 +608,14 @@ impl Page {
 
     /// `at`: the glass' target in units of the interface. `swap`: another list under the same
     /// chrome, so the list slides/cross-fades and starts at its top, however alike the two lists are.
-    fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, swap: Option<views::Shift>) -> Result<()> {
+    fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, change: Option<(views::Shift, u32)>) -> Result<()> {
         let k = cx.scale;
         let p = px(at, k);
+        let swap = change.map(|(shift, _)| shift);
+        let band = self
+            .out
+            .tab_band
+            .filter(|_| matches!(w, What::Home) && change.is_some_and(|(_, dirty)| dirty & views::topics(w) == views::topic::TAB) && (p.w, p.h) == (self.size.w, self.size.h) && !self.chrome.stale());
         if (p.w, p.h) != (self.size.w, self.size.h) {
             self.size = p;
             glass.pin(&self.root, p.w, p.h)?;
@@ -630,7 +635,7 @@ impl Page {
             self.part_out(cx, old.visual.cast()?, true)?;
         }
         let mut out = Out::default();
-        self.chrome.paint(at.w, at.h, k, |p| {
+        self.chrome.paint_band(at.w, at.h, k, band, |p| {
             let mut ui = Ui::new(p, cx.st, cx.ctx);
             ui.animate_segments = matches!(w, What::Home | What::Clips) && !cx.motion.reduced;
             views::draw(&mut ui, w);
@@ -641,7 +646,7 @@ impl Page {
         self.sprites(cx)?;
         let (body, day) = (self.body.take(), self.day.take());
         self.body = self.lay(cx, w, body, self.out.body, None, swap)?;
-        self.day = self.lay(cx, w, day, self.out.day, Some(cx.st.day), None)?;
+        self.day = if band.is_some() { day } else { self.lay(cx, w, day, self.out.day, Some(cx.st.day), None)? };
         if swap.is_some() {
             // Places have new numbers: no frame may stay on the place it had.
             self.hover(cx, None)?;
@@ -1330,7 +1335,7 @@ impl Surface {
             // The chrome is painted again where it stands; only the list slides and cross-fades.
             self.key = key;
             self.swapped = true;
-            self.page.paint(cx, &self.glass, what, r, Some(shift))?;
+            self.page.paint(cx, &self.glass, what, r, Some((shift, dirty)))?;
         } else if change == views::Change::Page {
             self.key = key;
             let ring = self.page.ring.as_ref().and_then(|f| f.at());

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use windows::core::*;
 use windows::Foundation::Size;
 use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
-use windows::Win32::Foundation::{HMODULE, POINT};
+use windows::Win32::Foundation::{HMODULE, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
@@ -143,7 +143,16 @@ pub struct Layer {
 impl Layer {
     /// Paint `w`×`h` DIPs at `scale`. The surface is reused while the size stays the same.
     pub fn paint(&self, w: f32, h: f32, scale: f32, draw: impl FnOnce(&mut Painter)) -> Result<()> {
+        self.paint_band(w, h, scale, None, draw)
+    }
+    /// Update a vertical range of the existing surface, keeping page coordinates for layout.
+    pub fn paint_band(&self, w: f32, h: f32, scale: f32, band: Option<(f32, f32)>, draw: impl FnOnce(&mut Painter)) -> Result<()> {
         let px = ((w * scale).ceil().max(1.0) as i32, (h * scale).ceil().max(1.0) as i32);
+        let update = band.filter(|_| self.size.get() == px && !self.stale()).and_then(|(y, end)| {
+            let top = (y * scale).floor().max(0.) as i32;
+            let bottom = ((end * scale).ceil() as i32).min(px.1);
+            (top < bottom).then_some(RECT { left: 0, top, right: px.0, bottom })
+        });
         unsafe {
             let mut slot = self.surface.borrow_mut();
             if slot.is_none() {
@@ -163,12 +172,23 @@ impl Layer {
             }
             self.visual.SetSize(Vector2 { X: px.0 as f32, Y: px.1 as f32 })?;
             let mut at = POINT::default();
-            let dc: ID2D1DeviceContext = interop.BeginDraw(None, &mut at)?;
+            let dc: ID2D1DeviceContext = interop.BeginDraw(update.as_ref().map(std::ptr::from_ref), &mut at)?;
+            // BeginDraw returns the atlas origin of the update, not of the full page.
+            if let Some(r) = update {
+                at.y -= r.top;
+            }
             dc.SetDpi(96.0, 96.0);
             let base = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: at.x as f32, M32: at.y as f32 };
             dc.SetTransform(&base);
             dc.Clear(None);
-            draw(&mut Painter::new(&dc, &self.gfx, base, scale, (w, h)));
+            {
+                let mut p = Painter::new(&dc, &self.gfx, base, scale, (w, h));
+                if let Some(r) = update {
+                    // Cull text, icons and images outside the strip while still laying out every control.
+                    p.clip(smooth_shapes::rect(0., r.top as f32 / scale, w, (r.bottom - r.top) as f32 / scale));
+                }
+                draw(&mut p);
+            }
             interop.EndDraw()?;
             self.painted.set(self.gfx.generation());
             Ok(())

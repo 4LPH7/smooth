@@ -72,6 +72,10 @@ fn primary_panel(w: &What) -> bool {
     matches!(w, What::Start | What::Home | What::Player | What::Quick(_))
 }
 
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+}
+
 /// Default source for shortcuts. A bar click supplies its exact button.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
@@ -1595,7 +1599,9 @@ impl Overlay {
             soon(s.tick(now));
             !s.glass.leaving()
         }) {
-            gone |= !matches!(s.what, What::Tip(_));
+            // Detached panels normally leave a gap. Avoid restarting the 1.5 s backdrop
+            // refresh on every island unless the panel actually covered the bar.
+            gone |= !matches!(s.what, What::Tip(_)) && (!primary_panel(&s.what) || self.bar.iter().any(|(_, bar)| overlaps(s.rect, bar.rect)));
             let removed = match c {
                 Some(c) => self.bars.Children().and_then(|k| k.Remove(&c.visual)),
                 None => self.panels.Children().and_then(|k| k.Remove(&s.glass.root)),
@@ -1697,6 +1703,15 @@ fn pixels(r: Rect, scale: f32, (x, y): (i32, i32)) -> Option<[i16; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn detached_panels_only_cover_the_bar_if_their_interiors_meet() {
+        let bar = rect(10., 600., 300., 40.);
+        let panel = rect(100., 100., 400., 500.);
+        assert!(!overlaps(panel, bar));
+        assert!(!overlaps(panel.offset(0., -8.), bar));
+        assert!(overlaps(panel.offset(0., 1.), bar));
+        assert!(!overlaps(panel.offset(210., 10.), bar));
+    }
     #[test]
     fn an_icon_has_a_place_on_the_desktop() {
         let icon = rect(300.0, 20.0, 24.0, 24.0);
