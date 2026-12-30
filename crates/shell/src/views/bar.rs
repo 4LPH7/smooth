@@ -1644,10 +1644,9 @@ fn volume_level(st: &State) -> f32 {
 /// A line that shows how much, and the number.
 fn level(f: &mut Flow, v: f32, wide: f32) {
     let c = f.c;
-    // Reclaim 12 DIP of padding on an existing wide pill without moving
-    // its neighbours. A short resting pill opens to a longer track.
+    // Keep a full-length track, reusing any extra width from the resting pill.
     let room = wide - f.x - 23.0 - f.wide("100%", 13.0, 600).ceil();
-    f.add(if room < 92.0 { 152.0 } else { room }, |ui, r| {
+    f.add(room.max(200.0), |ui, r| {
         let b = rect(r.x, r.cy() - 3.0, r.w, 6.0);
         ui.p.fill(b, 3.0, c.track);
         if v > 0.0 {
@@ -1716,21 +1715,19 @@ mod tests {
     }
 
     #[test]
-    fn the_pill_keeps_its_width_while_the_volume_is_turned() {
+    fn both_levels_share_a_minimum_width_and_reuse_a_wider_pill() {
         use super::*;
         let gfx = smooth_compose::Gfx::fonts().unwrap();
         let mut st = State::new(Default::default(), plain());
         let wide = |st: &State| size(st, &gfx, crate::ui::tests::screen(1080.0), Island::Pill).0;
-        for name in ["Ada", "A name that takes a good deal more room"] {
+        let minimum = 40.0 + 200.0 + 23.0 + gfx.measure("100%", 13.0, 600, None).0.ceil();
+        for name in ["Ada", "A moderately long greeting", "A name that takes a good deal more room than the level indicator"] {
             st.cfg.pill.words = name.into();
             st.cfg.pill.at_rest = AtRest::Words;
             let rest = wide(&st);
             st.volume_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
-            assert!(wide(&st) >= rest - 0.5, "{name}");
-            if rest > 200.0 {
-                assert!((wide(&st) - rest).abs() <= 1.0, "{} is not {rest}", wide(&st));
-            }
             let volume = wide(&st);
+            assert!((volume - rest.max(minimum)).abs() <= 1.0, "{name}: {volume}, {rest}, {minimum}");
             st.light = Some((0.5, st.volume_until.unwrap()));
             st.volume_until = None;
             assert_eq!(wide(&st), volume);
