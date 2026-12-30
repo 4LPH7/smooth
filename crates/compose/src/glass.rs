@@ -273,11 +273,19 @@ impl Glass {
 
         let above = c.CreateContainerVisual()?;
 
-        // Inner curved bevel + whisper chromatic prism dispersion ring (1.0px inset kissing outer rim).
+        // Both strokes follow the panel in local coordinates. Allow one physical
+        // pixel around it for antialiasing the high-contrast two-pixel stroke.
         let bevel = c.CreateShapeVisual()?;
-        bevel.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
+        let rim = c.CreateShapeVisual()?;
+        let border_pos = expr(h!("Vector3(g.px - g.w * g.ax - 1, g.py - g.h * g.ay - 1, 0)"))?;
+        let border_size = expr(h!("Vector2(g.w + 2, g.h + 2)"))?;
+        for v in [&bevel, &rim] {
+            v.StartAnimation(h!("Offset"), &border_pos)?;
+            v.StartAnimation(h!("Size"), &border_size)?;
+        }
+
         let inner_line = c.CreateRoundedRectangleGeometry()?;
-        inner_line.StartAnimation(h!("Offset"), &expr(h!("Vector2(g.px - g.w * g.ax + 1.0, g.py - g.h * g.ay + 1.0)"))?)?;
+        inner_line.SetOffset(Vector2 { X: 2., Y: 2. })?;
         inner_line.StartAnimation(h!("Size"), &expr(h!("Vector2(Max(g.w - 2, 0), Max(g.h - 2, 0))"))?)?;
         inner_line.StartAnimation(h!("CornerRadius"), &expr(h!("Vector2(Max(Min(g.r, Min(g.w, g.h) / 2) - 1.0, 0), Max(Min(g.r, Min(g.w, g.h) / 2) - 1.0, 0))"))?)?;
         let inner_shape = c.CreateSpriteShapeWithGeometry(&inner_line)?;
@@ -285,10 +293,8 @@ impl Glass {
         bevel.Shapes()?.Append(&inner_shape)?;
 
         // Outer crisp diagonal specular catchlight rim (0.5px inset).
-        let rim = c.CreateShapeVisual()?;
-        rim.SetSize(Vector2 { X: overlay.0, Y: overlay.1 })?;
         let line = c.CreateRoundedRectangleGeometry()?;
-        line.StartAnimation(h!("Offset"), &expr(h!("Vector2(g.px - g.w * g.ax + 0.5, g.py - g.h * g.ay + 0.5)"))?)?;
+        line.SetOffset(Vector2 { X: 1.5, Y: 1.5 })?;
         line.StartAnimation(h!("Size"), &expr(h!("Vector2(Max(g.w - 1, 0), Max(g.h - 1, 0))"))?)?;
         line.StartAnimation(h!("CornerRadius"), &expr(h!("Vector2(Max(Min(g.r, Min(g.w, g.h) / 2) - 0.5, 0), Max(Min(g.r, Min(g.w, g.h) / 2) - 0.5, 0))"))?)?;
         let shape = c.CreateSpriteShapeWithGeometry(&line)?;
@@ -438,7 +444,7 @@ impl Glass {
             self.backdrop.StopAnimation(h!("Offset"))?;
             self.backdrop.StopAnimation(h!("Size"))?;
             self.backdrop.SetOffset(Vector3::default())?;
-            self.backdrop.SetSize(self.rim.Size()?)?;
+            self.backdrop.SetSize(self.content.Parent()?.cast::<Visual>()?.Size()?)?;
         } else {
             self.backdrop.StartAnimation(h!("Offset"), &expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?)?;
             self.backdrop.StartAnimation(h!("Size"), &expr(h!("Vector2(g.w, g.h)"))?)?;
@@ -539,8 +545,6 @@ impl Glass {
 
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {
         let s = Vector2 { X: w, Y: h };
-        self.rim.SetSize(s)?;
-        self.bevel.SetSize(s)?;
         self.content.Parent()?.cast::<Visual>()?.SetSize(s)
     }
 
@@ -714,6 +718,26 @@ impl Glass {
         self.fade_out(time)?;
         zoom(&self.root, None, 0.96, time)
     }
+    /// Keep a large panel's live backdrop fixed. Only its foreground travels,
+    /// finishing within the exit time even if the user closes it immediately.
+    pub fn rise_in(&self, dy: f32, time: Duration) -> Result<()> {
+        if time.is_zero() {
+            return self.show();
+        }
+        if !self.leaving() {
+            // The cached glass may have last closed with a zoom.
+            scale(&self.root, None, 1.0, None, Duration::ZERO)?;
+            let c = &self.gfx.compositor;
+            let a = c.CreateScalarKeyFrameAnimation()?;
+            a.InsertKeyFrame(0.0, dy)?;
+            a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease(c)?)?;
+            a.SetDuration(span(time.mul_f32(0.8)))?;
+            for v in [&self.content, &self.above] {
+                v.StartAnimation(h!("Offset.Y"), &a)?;
+            }
+        }
+        self.fade_in(time)
+    }
     /// Appear in place. On its way out it turns around where it is.
     pub fn fade_in(&self, time: Duration) -> Result<()> {
         let from = (!self.leaving()).then_some(0.0);
@@ -874,6 +898,24 @@ fn live_panel_reopens_without_a_stale_hide_or_continuous_sampling() -> Result<()
     assert!(glass.visible() && glass.root.IsVisible()?);
     glass.pop_out(Duration::ZERO)?;
     assert!(!glass.root.IsVisible()?);
+    for dy in [16., -16.].into_iter().cycle().take(60) {
+        glass.rise_in(dy, time)?;
+        glass.fade_out(time.mul_f32(0.8))?;
+        glass.rise_in(dy, time)?;
+        let later = Instant::now() + Duration::from_secs(1);
+        assert!(glass.tick(later)?.is_none());
+        assert!(glass.visible() && glass.root.IsVisible()?);
+        glass.fade_out(time.mul_f32(0.8))?;
+        glass.tick(later)?;
+        assert!(!glass.root.IsVisible()?);
+    }
+    glass.rise_in(-16., Duration::ZERO)?;
+    assert!(glass.visible() && !glass.leaving());
+    // Local border bounds must never become the wallpaper's sampling bounds.
+    glass.resize_overlay(2560., 1440.)?;
+    let wallpaper = gfx.compositor.CreateColorBrush()?.cast()?;
+    glass.style(&GlassStyle::new(&gfx, Backdrop::Wallpaper(wallpaper), 1.25, (1.0, 1.0), (0.0, 1.0))?, &palette)?;
+    assert_eq!(glass.backdrop.Size()?, Vector2 { X: 2560., Y: 1440. });
     glass.style(&GlassStyle::new(&gfx, Backdrop::Solid, 1.25, (1.0, 1.0), (0.0, 1.0))?, &palette)?;
     assert!(!glass.glint.IsVisible()?);
     Ok(())

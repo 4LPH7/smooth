@@ -945,7 +945,7 @@ impl Overlay {
                     };
                     // Alt+Tab has waited already, and somebody is waiting for it.
                     let time = if p.what == What::Switcher { motion.popover().mul_f32(0.4) } else { motion.popover() };
-                    note(s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time));
+                    note(if p.what == What::Home { s.glass.rise_in(edge.inward(-10.0 * self.scale).1, time) } else { s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time) });
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
@@ -954,6 +954,7 @@ impl Overlay {
                         What::StartFolder(_) => s.fold(motion, folder_icon),
                         _ => match source(&s.what, &self.bar) {
                             Some(to) => s.fold(motion, Some(to)),
+                            None if s.what == What::Home && !motion.reduced => s.glass.fade_out(motion.popover().mul_f32(0.8)),
                             None => s.glass.pop_out(motion.popover().mul_f32(0.8)),
                         },
                     });
