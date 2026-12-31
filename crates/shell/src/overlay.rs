@@ -724,6 +724,8 @@ impl Overlay {
         }
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
 
+        let frosted =
+            |what: &What| st.cfg.look.frosted_panels && !matches!(self.style.backdrop, Backdrop::Solid) && matches!(what, What::Home | What::Start | What::Player | What::Quick(_) | What::Settings(_));
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         let floating =
             |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet).map(|p| Panel { from: layout::anchored(&p.what, p.from, &places), ..p });
@@ -787,8 +789,16 @@ impl Overlay {
                         }
                         continue;
                     }
-                    let make = || -> Result<Surface> {
-                        let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                    let mut make = || -> Result<Surface> {
+                        let reversing = frosted(&p.what).then(|| self.leaving.iter().position(|(s, carrier)| carrier.is_none() && s.what == p.what)).flatten();
+                        let s = if let Some(i) = reversing {
+                            let mut s = self.leaving.remove(i).0;
+                            self.panels.Children()?.Remove(&s.glass.root)?;
+                            s.update(&cx, &p.what, r, views::topic::ALL, None)?;
+                            s
+                        } else {
+                            Surface::panel(&cx, &self.style, size, &p.what, r, anchor, frosted(&p.what))?
+                        };
                         // A notification must not cover what somebody has opened.
                         let all = self.panels.Children()?;
                         if p.what == What::Note {
@@ -818,7 +828,11 @@ impl Overlay {
                     };
                     // Alt+Tab has waited already, and somebody is waiting for it.
                     let time = if p.what == What::Switcher { motion.popover().mul_f32(0.4) } else { motion.popover() };
-                    note(s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time));
+                    if frosted(&p.what) {
+                        note(s.glass.reveal(true, self.scale, motion.reveal(true)));
+                    } else {
+                        note(s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time));
+                    }
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
@@ -827,6 +841,7 @@ impl Overlay {
                         What::StartFolder(_) => s.fold(motion, folder_icon),
                         _ => match source(&s.what, &self.bar) {
                             Some(to) => s.fold(motion, Some(to)),
+                            None if frosted(&s.what) => s.glass.reveal(false, self.scale, motion.reveal(false)),
                             None => s.glass.pop_out(motion.popover().mul_f32(0.8)),
                         },
                     });
