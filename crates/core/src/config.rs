@@ -451,6 +451,7 @@ pub struct Look {
     pub glass: Glass,
     /// Frosted theme and top-down reveal for large floating panels.
     pub frosted_panels: bool,
+    pub reveal_from_bottom: bool,
     /// 0.3 (clear) – 0.95 (nearly solid).
     pub tint: f32,
     /// How dark the shadows are, in per cent. At 0 there are none.
@@ -1114,6 +1115,7 @@ impl Default for Look {
             theme: Theme::Auto,
             glass: Glass::Live,
             frosted_panels: false,
+            reveal_from_bottom: false,
             tint: 0.62,
             shadows: 100.0,
             corners: 100.0,
