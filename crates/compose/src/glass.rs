@@ -39,6 +39,8 @@ pub enum Backdrop {
 
 pub struct GlassStyle {
     pub backdrop: Backdrop,
+    pub from_bottom: bool,
+    pub frosted: bool,
     scale: f32,
     pub grain: CompositionSurfaceBrush,
     _grain_layer: Layer,
@@ -74,7 +76,7 @@ impl GlassStyle {
         let grain = grain_layer.brush().clone();
         grain.SetStretch(CompositionStretch::UniformToFill)?;
 
-        Ok(GlassStyle { backdrop, scale, grain, _grain_layer: grain_layer, shadow, shadow_reach: reach, shadow_drop: (way.0 * drop, way.1 * drop) })
+        Ok(GlassStyle { backdrop, from_bottom: false, frosted: true, scale, grain, _grain_layer: grain_layer, shadow, shadow_reach: reach, shadow_drop: (way.0 * drop, way.1 * drop) })
     }
 }
 
@@ -202,6 +204,7 @@ pub struct Glass {
     fade_until: Cell<Option<Instant>>,
     scene: ContainerVisual,
     live: Cell<bool>,
+    from_bottom: Cell<bool>,
     reveal: RefCell<Option<Sweep>>,
     // One detached effect graph. Its source is cleared whenever the sweep stops.
     sweep_layers: RefCell<Option<SweepLayers>>,
@@ -342,6 +345,7 @@ impl Glass {
             fade_until: Cell::new(None),
             scene,
             live: Cell::new(false),
+            from_bottom: Cell::default(),
             reveal: RefCell::new(None),
             sweep_layers: RefCell::new(None),
             solid_mode: Cell::new(false),
@@ -428,6 +432,7 @@ impl Glass {
         self.sweep_layers.take();
         self.live.set(matches!(s.backdrop, Backdrop::Live));
         self.solid_mode.set(is_solid);
+        self.from_bottom.set(s.from_bottom);
         match &s.backdrop {
             Backdrop::Live => {
                 if let Ok(behind) = c.CreateHostBackdropBrush() {
@@ -470,7 +475,13 @@ impl Glass {
         let tint = c.CreateLinearGradientBrush()?;
         tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        let (t0, t1) = if is_solid { (p.solid, p.solid) } else { body_tint(p) };
+        let (t0, t1) = if is_solid {
+            (p.solid, p.solid)
+        } else if s.frosted {
+            body_tint(p)
+        } else {
+            p.tint
+        };
         tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(t0))?)?;
         tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(t1))?)?;
         self.tint.SetBrush(&tint)?;
@@ -483,7 +494,7 @@ impl Glass {
             dome.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col))?)?;
         }
         self.dome.SetBrush(&dome)?;
-        self.dome.SetIsVisible(!is_solid)?;
+        self.dome.SetIsVisible(!is_solid && s.frosted)?;
 
         // Fine micro-frost grain kills 8-bit wallpaper gradient banding.
         self.grain.SetBrush(&s.grain)?;
@@ -494,7 +505,7 @@ impl Glass {
         } else {
             0.40
         })?;
-        self.grain.SetIsVisible(!is_solid)?;
+        self.grain.SetIsVisible(!is_solid && s.frosted)?;
 
         // Dynamic cursor-reactive specular sheen stops.
         let gstops = self.glint_brush.ColorStops()?;
@@ -775,16 +786,24 @@ impl Glass {
         let depth = r.h * 0.42;
         // Clear the shadow as well before handing back to the live panel.
         let travel = r.h + depth + pad;
+        let up = self.from_bottom.get();
+        // Mirror the moving masks and the displacement, never the page.
+        let direction = if up { -1. } else { 1. };
+        let origin = if up { r.h } else { -depth };
+        let gradient_axis = |brush: &CompositionLinearGradientBrush, length: f32| -> Result<()> {
+            brush.SetStartPoint(Vector2 { X: 0., Y: if up { length } else { 0. } })?;
+            brush.SetEndPoint(Vector2 { X: 0., Y: if up { 0. } else { length } })
+        };
         let front = |offset: f32| -> Result<ExpressionAnimation> {
             let e = self.expr(h!("g.phase * travel + base"))?;
-            e.SetScalarParameter(h!("travel"), travel)?;
-            e.SetScalarParameter(h!("base"), offset - depth)?;
+            e.SetScalarParameter(h!("travel"), direction * travel)?;
+            e.SetScalarParameter(h!("base"), offset + origin)?;
             Ok(e)
         };
         let mask = |brush: CompositionBrush, origin: f32, clear: bool| -> Result<CompositionMaskBrush> {
             let gradient = c.CreateLinearGradientBrush()?;
             gradient.SetMappingMode(CompositionMappingMode::Absolute)?;
-            gradient.SetEndPoint(Vector2 { X: 0., Y: depth })?;
+            gradient_axis(&gradient, depth)?;
             for (at, alpha) in if clear { [(0.12, 1.), (0.25, 0.90), (0.35, 0.45), (0.46, 0.04), (0.55, 0.)] } else { [(0.60, 1.), (0.70, 0.88), (0.81, 0.50), (0.92, 0.1), (1., 0.)] } {
                 gradient.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(Color::WHITE.alpha(alpha)))?)?;
             }
@@ -843,16 +862,17 @@ impl Glass {
             offset.SetScalarParameter(h!("sine"), angle.sin())?;
             offset.SetScalarParameter(h!("cosine"), angle.cos())?;
             offset.SetScalarParameter(h!("rim"), 0.008 * (peak * std::f32::consts::PI).sin())?;
-            offset.SetScalarParameter(h!("height"), r.h)?;
-            offset.SetScalarParameter(h!("base"), depth * (1. - start) - pad)?;
-            offset.SetScalarParameter(h!("travel"), travel)?;
+            let y = depth * if up { 1. - end } else { start };
+            offset.SetScalarParameter(h!("height"), direction * r.h)?;
+            offset.SetScalarParameter(h!("base"), -origin - y - pad)?;
+            offset.SetScalarParameter(h!("travel"), direction * travel)?;
             sample.StartAnimation(h!("Offset.Y"), &offset)?;
             let sigma = 72. * k * peak * peak * peak;
             let src = CompositionEffectSourceParameter::Create(h!("page"))?;
             let blur = c.CreateEffectFactory(&Effect::blur(src.cast()?, sigma))?.CreateBrush()?;
             blur.SetSourceParameter(h!("page"), &sample)?;
             let gradient = c.CreateLinearGradientBrush()?;
-            gradient.SetEndPoint(Vector2 { X: 0., Y: 1. })?;
+            gradient_axis(&gradient, 1.)?;
             for (at, alpha) in [(0., 0.), ((peak - start) / (end - start), if end == 1. { 0.55 } else { 1. }), (1., 0.)] {
                 gradient.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(Color::WHITE.alpha(alpha)))?)?;
             }
@@ -861,12 +881,12 @@ impl Glass {
             m.SetMask(&gradient)?;
             let strip = c.CreateSpriteVisual()?;
             strip.SetSize(Vector2 { X: r.w, Y: depth * (end - start) })?;
-            strip.SetOffset(Vector3 { X: 0., Y: depth * start, Z: 0. })?;
+            strip.SetOffset(Vector3 { X: 0., Y: y, Z: 0. })?;
             strip.SetBrush(&m)?;
             band.Children()?.InsertAtTop(&strip)?;
         }
         let sheen = c.CreateLinearGradientBrush()?;
-        sheen.SetEndPoint(Vector2 { X: 0., Y: 1. })?;
+        gradient_axis(&sheen, 1.)?;
         for (at, col) in [
             (0., Color::WHITE.alpha(0.)),
             (0.23, Color::WHITE.alpha(0.)),

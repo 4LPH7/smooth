@@ -518,6 +518,8 @@ impl Overlay {
         };
         self.panel_glass = None;
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st), self.edge.inward(-1.0))?;
+        self.style.from_bottom = st.cfg.look.reveal_from_bottom;
+        self.style.frosted = st.cfg.look.frosted_panels;
         self.feel(st)?;
         let mut done = Ok(());
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
@@ -910,7 +912,7 @@ impl Overlay {
                         continue;
                     }
                     let mut make = || -> Result<Surface> {
-                        let reversing = self.leaving.iter().position(|(s, c)| c.is_none() && frosted_panel(&p.what) && s.what == p.what);
+                        let reversing = self.leaving.iter().position(|(s, c)| c.is_none() && st.cfg.look.frosted_panels && frosted_panel(&p.what) && s.what == p.what);
                         let reuse = if let Some(i) = reversing {
                             let (old, _) = self.leaving.remove(i);
                             self.panels.Children()?.Remove(&old.glass.root)?;
@@ -954,7 +956,11 @@ impl Overlay {
                     };
                     // Alt+Tab has waited already, and somebody is waiting for it.
                     let time = if p.what == What::Switcher { motion.popover().mul_f32(0.4) } else { motion.popover() };
-                    note(if frosted_panel(&p.what) { s.glass.reveal(true, self.scale, motion.reveal(true)) } else { s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time) });
+                    note(if st.cfg.look.frosted_panels && frosted_panel(&p.what) {
+                        s.glass.reveal(true, self.scale, motion.reveal(true))
+                    } else {
+                        s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)
+                    });
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
@@ -963,7 +969,7 @@ impl Overlay {
                         What::StartFolder(_) => s.fold(motion, folder_icon),
                         _ => match source(&s.what, &self.bar) {
                             Some(to) => s.fold(motion, Some(to)),
-                            None if frosted_panel(&s.what) => s.glass.reveal(false, self.scale, motion.reveal(false)),
+                            None if st.cfg.look.frosted_panels && frosted_panel(&s.what) => s.glass.reveal(false, self.scale, motion.reveal(false)),
                             None => s.glass.pop_out(motion.popover().mul_f32(0.8)),
                         },
                     });
