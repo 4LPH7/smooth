@@ -40,6 +40,7 @@ pub static TOWNS: Turn = Turn(AtomicU64::new(0));
 pub static CALENDARS: Turn = Turn(AtomicU64::new(0));
 pub static GITHUB: Turn = Turn(AtomicU64::new(0));
 pub static DOCUMENTS: Turn = Turn(AtomicU64::new(0));
+pub static PHONE: Turn = Turn(AtomicU64::new(0));
 
 /// Everything that arrives from other threads. A number in front is the turn it belongs to.
 pub enum Msg {
@@ -105,7 +106,8 @@ pub enum Msg {
     Recent(Vec<(String, String)>),
     /// The last files of the app whose menu was opened.
     Documents(u64, Vec<String>),
-    Phone(Option<PhoneMedia>),
+    Phone(u64, Option<PhoneMedia>),
+    PhonePhotos(String, Option<Vec<(String, Pixels)>>),
     Files(String, Vec<os::files::Hit>),
     Weather(u64, Option<Weather>),
     Towns(u64, Vec<Town>),
@@ -464,7 +466,7 @@ pub struct PhoneMedia {
 }
 
 pub fn phone(link: &Link) {
-    let link = link.clone();
+    let (link, turn) = (link.clone(), PHONE.next());
     thread("phone", move || {
         let out = os::phone::read().map(|state| {
             let wall = state.wallpaper.as_deref().and_then(|b| os::image::decode(b, 256).ok());
@@ -472,7 +474,17 @@ pub fn phone(link: &Link) {
             let icons = state.recent.iter().map(|r| r.icon.as_deref().and_then(|b| os::image::decode(b, 96).ok())).collect();
             PhoneMedia { state, wall, tint, icons }
         });
-        link.send(Msg::Phone(out));
+        link.send(Msg::Phone(turn, out));
+    });
+}
+
+/// A cloud-backed photo can take seconds. Keep it off both the card and app icon workers.
+pub fn phone_photos(link: &Link, name: String, cached: Vec<String>) {
+    let link = link.clone();
+    thread("phone photos", move || {
+        let paths = os::phone::camera_photos(&name);
+        let changed = (paths != cached).then(|| paths.into_iter().filter_map(|p| os::phone::thumbnail(&p).map(|px| (p, px))).collect());
+        link.send(Msg::PhonePhotos(name, changed));
     });
 }
 

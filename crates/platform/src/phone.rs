@@ -1,6 +1,6 @@
 //! Read-only reader for Windows Phone Link's local `StartMenuCompanion.json` card.
 //!
-//! Never polls, never touches the network, and drops the card when Phone Link is not running.
+//! Reads the companion card on demand. Windows provides thumbnails for shared camera photos.
 use smooth_core::phone::{self, PhoneState, MAX_CARD_BYTES};
 use std::path::PathBuf;
 use windows::Win32::Foundation::CloseHandle;
@@ -18,6 +18,42 @@ fn package_dir() -> Option<PathBuf> {
 fn card_path() -> Option<PathBuf> {
     let p = package_dir()?.join("LocalState").join("StartMenu").join("StartMenuCompanion.json");
     p.is_file().then_some(p)
+}
+
+pub fn has_card() -> bool {
+    card_path().is_some()
+}
+
+/// Only the paired device's shared camera roll. Never treat the card's display name as a path.
+pub fn camera_photos(name: &str) -> Vec<String> {
+    let Some(profile) = std::env::var_os("USERPROFILE") else { return vec![] };
+    let Ok(mut devices) = std::fs::read_dir(PathBuf::from(profile).join("CrossDevice")) else { return vec![] };
+    let Some(device) = devices.find_map(|d| d.ok().filter(|d| d.file_name() == std::ffi::OsStr::new(name))) else { return vec![] };
+    let Ok(files) = std::fs::read_dir(device.path().join("storage/DCIM/Camera")) else { return vec![] };
+    newest(files.flatten())
+}
+
+fn newest(files: impl Iterator<Item = std::fs::DirEntry>) -> Vec<String> {
+    let mut photos = Vec::with_capacity(5);
+    for entry in files {
+        let path = entry.path();
+        let Some(ext) = path.extension().and_then(|s| s.to_str()) else { continue };
+        if !["jpg", "jpeg", "heic", "heif", "png", "webp"].iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        let Ok(time) = meta.modified() else { continue };
+        if meta.is_file() && !meta.is_symlink() {
+            photos.push((time, path));
+            photos.sort_unstable_by(|a, b| b.cmp(a));
+            photos.truncate(4);
+        }
+    }
+    photos.into_iter().filter_map(|(_, p)| p.into_os_string().into_string().ok()).collect()
+}
+
+pub fn thumbnail(path: &str) -> Option<crate::image::Pixels> {
+    crate::apps::thumbnail(path, 192).or_else(|| crate::image::load(path, 192).ok())
 }
 
 /// Whether Windows Phone Link is installed for this user.
@@ -75,6 +111,10 @@ mod tests {
         if let Some(st) = parsed {
             let all_ms_phone = st.actions.iter().all(|a| a.url.starts_with("ms-phone:")) && st.recent.iter().all(|r| r.url.starts_with("ms-phone:"));
             let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
+            let photos = camera_photos(&st.name);
+            let loaded = photos.iter().filter(|p| thumbnail(p).is_some()).count();
+            println!("camera_photos={} thumbnails={loaded}", photos.len());
+            assert!(photos.len() <= 4);
             let raw_wall_len = st.wallpaper.as_ref().map(Vec::len).unwrap_or(0);
             let raw_icons = st.recent.iter().filter(|r| r.icon.is_some()).count();
             let wall_res = st.wallpaper.as_deref().map(|b| crate::image::decode(b, 256));

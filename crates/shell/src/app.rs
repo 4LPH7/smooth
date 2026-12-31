@@ -621,6 +621,12 @@ impl App {
         std::mem::forget(os::files::watch(&util::data_dir(), move || link.send(Msg::DataChanged)));
         a.watch_sources();
         a.refresh_apps();
+        if a.st.cfg.search.recent {
+            jobs::recent(&a.link);
+        }
+        if a.st.cfg.search.phone_link {
+            jobs::phone(&a.link);
+        }
         os::wallpaper::watch(a.link.post(|()| Msg::DesktopChanged));
         a.wallpaper();
         a.power();
@@ -1912,8 +1918,14 @@ impl App {
                 st.recent = v;
                 self.dirty |= topic::SEARCH;
             }
-            Msg::Phone(p) => {
+            Msg::Phone(turn, p) => {
+                if !jobs::PHONE.counts(turn) || !st.cfg.search.phone_link {
+                    return;
+                }
                 let next_state = p.as_ref().map(|m| &m.state);
+                if st.phone.as_ref().map(|p| &p.name) != next_state.map(|p| &p.name) {
+                    st.phone_photos.clear();
+                }
                 if st.phone.as_ref() != next_state {
                     self.dirty |= topic::VIEW;
                     match p {
@@ -1926,6 +1938,23 @@ impl App {
                             st.phone = None;
                             st.phone_wall = None;
                             st.phone_icons.clear();
+                        }
+                    }
+                }
+                if let Some(phone) = &st.phone {
+                    if st.phone_slot && st.loading_photos.as_ref() != Some(&phone.name) {
+                        st.loading_photos = Some(phone.name.clone());
+                        jobs::phone_photos(&self.link, phone.name.clone(), st.phone_photos.iter().map(|(p, _)| p.clone()).collect());
+                    }
+                }
+            }
+            Msg::PhonePhotos(name, photos) => {
+                if st.loading_photos.as_ref() == Some(&name) {
+                    st.loading_photos = None;
+                    if st.cfg.search.phone_link && st.phone.as_ref().is_some_and(|p| p.name == name) {
+                        if let Some(photos) = photos {
+                            st.phone_photos = photos.into_iter().map(|(path, px)| (path, Bitmap::new(px.w, px.h, px.bgra))).collect();
+                            self.dirty |= topic::VIEW;
                         }
                     }
                 }
@@ -2935,8 +2964,16 @@ impl App {
                 if self.st.cfg.search.recent {
                     jobs::recent(&self.link);
                 }
-                if self.st.cfg.search.phone_link {
+                // Size the launcher once. Late data may change the scroll range, never the reveal.
+                self.st.start_list_height = Some(views::start::shown_height(&self.st));
+                self.st.phone_slot = self.screen(self.st.monitor).is_some_and(|screen| views::start::phone_fits(&self.st, screen.ctx)) && os::phone::has_card();
+                if self.st.phone_slot {
                     jobs::phone(&self.link);
+                } else {
+                    self.st.phone = None;
+                    self.st.phone_wall = None;
+                    self.st.phone_icons.clear();
+                    self.st.phone_photos.clear();
                 }
             }
             What::Clips => self.open_clips(),

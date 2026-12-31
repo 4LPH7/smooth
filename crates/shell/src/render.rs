@@ -250,6 +250,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.phone_wall = Some((Bitmap::new(px.w, px.h, px.bgra), tint));
             st.phone = Some(smooth_core::phone::PhoneState::sample());
             st.phone_installed = true;
+            st.phone_slot = true;
             What::Start
         }
         "start-small" => {

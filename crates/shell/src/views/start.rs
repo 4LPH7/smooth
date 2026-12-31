@@ -118,7 +118,11 @@ fn recent_apps_height(st: &State) -> f32 {
     30.0 + recent_apps(st).len().div_ceil(cols(st, false)).max(1) as f32 * TILE
 }
 fn show_phone(st: &State, ctx: Ctx) -> bool {
-    st.cfg.search.phone_link && !searching(st) && st.phone.is_some() && ctx.h >= 550. && ctx.w >= 2. * PAD + shape(st).0 as f32 * COLUMN + SIDE_GAP + SIDE_W + 40.0
+    st.phone_slot && !searching(st) && phone_fits(st, ctx)
+}
+
+pub fn phone_fits(st: &State, ctx: Ctx) -> bool {
+    st.cfg.search.phone_link && ctx.h >= 550. && ctx.w >= 2. * PAD + shape(st).0 as f32 * COLUMN + SIDE_GAP + SIDE_W + 40.0
 }
 fn files_height(st: &State) -> f32 {
     match recent(st) {
@@ -135,9 +139,11 @@ fn list_height(st: &State) -> f32 {
     pins_height(st, usize::MAX) + recent_apps_height(st) + files_height(st) + apps
 }
 /// The first rows of pins, the recent files, and enough of all apps to see that there is more below.
-fn shown_height(st: &State) -> f32 {
+pub fn shown_height(st: &State) -> f32 {
     let (_, pins, apps) = shape(st);
-    pins_height(st, pins) + recent_apps_height(st) + files_height(st) + if listed(st).is_empty() { 0.0 } else { HEADING + apps * TILE }
+    // Reserve the collapsed rows before Windows returns the first list of recent files.
+    let files = if st.cfg.search.recent { HEADING + RECENT_CLOSED.div_ceil(2) as f32 * FILE } else { 0.0 };
+    pins_height(st, pins) + recent_apps_height(st) + files + if st.cfg.search.all_apps { HEADING + apps * TILE } else { 0.0 }
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
@@ -155,7 +161,8 @@ fn rest(st: &State, ctx: Ctx) -> (f32, f32) {
     // In the middle of the screen it leaves the bar alone.
     let room = ctx.h - if st.cfg.search.start_at == StartAt::Middle { (2.0 * crate::layout::strip(st)).max(120.0) } else { 24.0 };
     let (w, min_h) = if show_phone(st, ctx) { (w + SIDE_GAP + SIDE_W, 524.) } else { (w, 0.) };
-    (w.min(ctx.w - 24.0), (PAD + 48.0 + 12.0 + shown_height(st) + 10.0 + 40.0 + PAD).max(min_h).min(room))
+    let list = st.start_list_height.unwrap_or_else(|| shown_height(st));
+    (w.min(ctx.w - 24.0), (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).max(min_h).min(room))
 }
 /// Where it is in the middle of the screen. The field stays where it is when typing turns Start into search.
 pub fn middle(st: &State, ctx: Ctx, s: (f32, f32)) -> Rect {
@@ -173,6 +180,8 @@ pub fn draw(ui: &mut Ui) {
         ui.p.fill(rect(gap.cx() - 0.5, area.y + 4.0, 1.0, area.h - 8.0), 0.5, c.line);
         if let Some(phone) = &st.phone {
             draw_phone(ui, side, phone);
+        } else {
+            ui.button(side.center(180.0, 40.0), Some(g::PHONE), tr("Open Phone Link"), Kind::Quiet, Act::Url("ms-phone:".into()));
         }
     }
     let mut a = area;
@@ -623,6 +632,18 @@ fn draw_phone(ui: &mut Ui, mut a: Rect, phone: &PhoneState) {
     ui.icon_button(gear, g::SETTINGS, tr("Settings"), Act::Url("ms-phone:settings".into())).tip = Some(tr("Settings").into());
     ui.button(foot, Some(g::PHONE), tr("Open Phone Link"), Kind::Quiet, Act::Url("ms-phone:".into()));
 
+    if !st.phone_photos.is_empty() && a.h >= 96.0 {
+        // Anchor at the foot so a late thumbnail cannot move a notification under the pointer.
+        let mut photos = a.cut_bottom(96.0);
+        ui.text(tr("Photos"), photos.cut_top(26.0).inset(4.0, 0.0), 12.0, 600, c.dim);
+        let row = photos.cut_top(62.0);
+        for (i, ((path, bmp), tile)) in st.phone_photos.iter().zip(row.columns(4, 8.0)).enumerate() {
+            ui.p.image(bmp, tile, 11.0, 1.0);
+            ui.p.stroke(tile, 11.0, 0.75, c.line);
+            ui.spot(tile, &format!("{} {}", tr("Photos"), i + 1), 11.0, Act::Url(path.clone()));
+        }
+    }
+
     // Grouped Notification Center-style recent phone activity card.
     if !phone.recent.is_empty() && a.h >= 74.0 {
         a.cut_top(4.0);
@@ -743,6 +764,26 @@ mod tests {
 
     fn state(cfg: Config) -> State {
         State::new(cfg, smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None })
+    }
+
+    #[test]
+    fn start_keeps_its_first_frame_size_as_phone_and_files_arrive() {
+        let mut st = state(Config::default());
+        st.cfg.search.phone_link = true;
+        st.cfg.search.recent = true;
+        st.phone_slot = true;
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1440.0, h: 810.0 };
+        let first = size(&st, ctx);
+        assert!(first.0 > 900.0);
+        let before = list_height(&st);
+        st.phone = Some(PhoneState::sample());
+        st.recent = vec![(String::new(), String::new()); 6];
+        assert_eq!(size(&st, ctx), first);
+        assert!(list_height(&st) > before);
+        st.start_list_height = Some(shown_height(&st));
+        st.recent_more = true;
+        st.taskbar_pins = (0..20).map(|i| i.to_string()).collect();
+        assert_eq!(size(&st, ctx), first);
     }
 
     #[test]
