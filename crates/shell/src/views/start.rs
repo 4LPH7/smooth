@@ -648,6 +648,32 @@ fn draw_phone(ui: &mut Ui, mut a: Rect, phone: &PhoneState) {
         }
     }
 
+    // Use the gap above Photos. Keep room for at least one notification on short screens.
+    if phone.connected && a.h >= 44.0 {
+        let reserved = if phone.recent.is_empty() { 0.0 } else { 28.0 + phone.recent.len() as f32 * 48.0 };
+        let count = call_rows(a.h, reserved, st.phone_calls.len());
+        if count > 0 {
+            let mut calls = a.cut_bottom(count as f32 * 44.0);
+            for i in 0..count {
+                let row = calls.cut_top(44.0).inset(0.0, 2.0);
+                ui.p.fill(row, 12.0, c.card);
+                let mut line = row.inset(10.0, 0.0);
+                ui.p.icon(g::CALL, line.cut_left(20.0), 14.0, c.accent);
+                line.cut_left(8.0);
+                let label = if let Some((name, time)) = st.phone_calls.get(i) {
+                    ui.right(time, line.cut_right(92.0), 11.0, 400, c.dim);
+                    ui.text(name, line, 12.5, 600, c.text);
+                    format!("{} {name} {time}", tr("Calls"))
+                } else {
+                    ui.text(tr("Calls"), line, 12.5, 600, c.text);
+                    ui.right(tr("Open Phone Link"), line, 11.0, 400, c.dim);
+                    format!("{} {}", tr("Calls"), tr("Open Phone Link"))
+                };
+                ui.spot(row, &label, 12.0, Act::Url("ms-phone:calling".into()));
+            }
+        }
+    }
+
     // Grouped Notification Center-style recent phone activity card.
     if !phone.recent.is_empty() && a.h >= 74.0 {
         a.cut_top(4.0);
@@ -685,6 +711,12 @@ fn draw_phone(ui: &mut Ui, mut a: Rect, phone: &PhoneState) {
             }
         }
     }
+}
+
+fn call_rows(space: f32, reserved: f32, calls: usize) -> usize {
+    let spare = ((space - reserved) / 44.0) as usize;
+    let minimum = usize::from(calls > 0 && space >= 126.0);
+    spare.max(minimum).min(calls.clamp(1, 3))
 }
 
 fn results(ui: &mut Ui, mut a: Rect) {
@@ -768,6 +800,14 @@ mod tests {
 
     fn state(cfg: Config) -> State {
         State::new(cfg, smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None })
+    }
+
+    #[test]
+    fn calls_use_spare_space_without_expanding_start() {
+        assert_eq!(call_rows(217.0, 172.0, 3), 1);
+        assert_eq!(call_rows(296.0, 172.0, 3), 2);
+        assert_eq!(call_rows(88.0, 172.0, 3), 0);
+        assert_eq!(call_rows(217.0, 172.0, 0), 1);
     }
 
     #[test]

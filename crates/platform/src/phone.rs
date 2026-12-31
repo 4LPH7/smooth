@@ -64,6 +64,40 @@ pub fn thumbnail(path: &str, blur: bool) -> Option<crate::image::Pixels> {
     Some(preview)
 }
 
+/// Read only visible Phone Link call history. Pair fields within a row so virtualized
+/// or partially populated items never associate a caller with another call's time.
+pub fn recent_calls() -> Option<Vec<(String, String)>> {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Accessibility::*;
+    let window = crate::wins::all().into_iter().find(|&h| unsafe {
+        windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(h).as_bool()
+            && crate::util::process_path(crate::wins::pid(h)).is_some_and(|path| path.to_ascii_lowercase().ends_with(r"\phoneexperiencehost.exe"))
+    })?;
+    unsafe {
+        let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let root = ui.ElementFromHandle(window).ok()?;
+        let by_id = |id: &str| ui.CreatePropertyCondition(UIA_AutomationIdPropertyId, &id.into()).ok();
+        let history = root.FindFirst(TreeScope_Descendants, &by_id("CallHistory")?).ok()?;
+        let item = ui.CreatePropertyCondition(UIA_ControlTypePropertyId, &UIA_ListItemControlTypeId.0.into()).ok()?;
+        let rows = history.FindAll(TreeScope_Descendants, &item).ok()?;
+        let name = by_id("CallLogsDisplayName")?;
+        let time = by_id("CallLogTime")?;
+        let mut calls = Vec::new();
+        for i in 0..rows.Length().ok()?.min(3) {
+            let row = rows.GetElement(i).ok()?;
+            let field = |condition: &IUIAutomationCondition| {
+                let text = row.FindFirst(TreeScope_Descendants, condition).ok()?.CurrentName().ok()?.to_string();
+                let text: String = text.trim().chars().filter(|c| !c.is_control()).take(80).collect();
+                (!text.is_empty()).then_some(text)
+            };
+            if let (Some(n), Some(t)) = (field(&name), field(&time)) {
+                calls.push((n, t));
+            }
+        }
+        Some(calls)
+    }
+}
+
 /// Whether Windows Phone Link is installed for this user.
 pub fn installed() -> bool {
     package_dir().is_some()

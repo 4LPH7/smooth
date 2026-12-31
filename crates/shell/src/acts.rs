@@ -699,6 +699,11 @@ impl App {
             }
 
             Act::Url(u) => {
+                if u == "ms-phone:calling" && self.st.cfg.search.phone_link {
+                    if let Some(phone) = &self.st.phone {
+                        jobs::phone_calls(&self.link, phone.name.clone(), true);
+                    }
+                }
                 self.expect();
                 self.close(false);
                 let shot = u.starts_with("ms-screenclip:");

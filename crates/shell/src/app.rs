@@ -1925,6 +1925,10 @@ impl App {
                 let next_state = p.as_ref().map(|m| &m.state);
                 if st.phone.as_ref().map(|p| &p.name) != next_state.map(|p| &p.name) {
                     st.phone_photos.clear();
+                    st.phone_calls.clear();
+                }
+                if !next_state.is_some_and(|p| p.connected) {
+                    st.phone_calls.clear();
                 }
                 if st.phone.as_ref() != next_state {
                     self.dirty |= topic::VIEW;
@@ -1946,6 +1950,12 @@ impl App {
                         st.loading_photos = Some(phone.name.clone());
                         jobs::phone_photos(&self.link, phone.name.clone(), st.cfg.search.blur_phone_photos, st.phone_photos.iter().map(|(p, _)| p.clone()).collect());
                     }
+                }
+            }
+            Msg::PhoneCalls(device, calls) => {
+                if st.cfg.search.phone_link && st.phone.as_ref().is_some_and(|p| p.connected && p.name == device) && st.phone_calls != calls {
+                    st.phone_calls = calls;
+                    self.dirty |= topic::VIEW;
                 }
             }
             Msg::PhonePhotos(name, blur, photos) => {
@@ -2969,10 +2979,14 @@ impl App {
                 self.st.phone_slot = self.screen(self.st.monitor).is_some_and(|screen| views::start::phone_fits(&self.st, screen.ctx)) && os::phone::has_card();
                 if self.st.phone_slot {
                     jobs::phone(&self.link);
+                    if let Some(phone) = self.st.phone.as_ref().filter(|p| p.connected) {
+                        jobs::phone_calls(&self.link, phone.name.clone(), false);
+                    }
                 } else {
                     self.st.phone = None;
                     self.st.phone_wall = None;
                     self.st.phone_icons.clear();
+                    self.st.phone_calls.clear();
                     self.st.phone_photos.clear();
                 }
             }
@@ -3754,6 +3768,7 @@ impl App {
         if was.search.blur_phone_photos != now.search.blur_phone_photos || was.search.phone_link != now.search.phone_link {
             self.st.phone_photos.clear();
             self.st.loading_photos = None;
+            self.st.phone_calls.clear();
         }
         if was.weather.town != now.weather.town {
             self.st.weather = None;

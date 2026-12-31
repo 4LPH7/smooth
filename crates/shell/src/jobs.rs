@@ -107,6 +107,7 @@ pub enum Msg {
     /// The last files of the app whose menu was opened.
     Documents(u64, Vec<String>),
     Phone(u64, Option<PhoneMedia>),
+    PhoneCalls(String, Vec<(String, String)>),
     PhonePhotos(String, bool, Option<Vec<(String, Pixels)>>),
     Files(String, Vec<os::files::Hit>),
     Weather(u64, Option<Weather>),
@@ -475,6 +476,23 @@ pub fn phone(link: &Link) {
             PhoneMedia { state, wall, tint, icons }
         });
         link.send(Msg::Phone(turn, out));
+    });
+}
+
+pub fn phone_calls(link: &Link, device: String, opening: bool) {
+    let link = link.clone();
+    thread("phone calls", move || {
+        for _ in 0..if opening { 5 } else { 1 } {
+            if opening {
+                std::thread::sleep(Duration::from_millis(850));
+            }
+            if let Some(rows) = os::phone::recent_calls() {
+                if !opening || !rows.is_empty() {
+                    link.send(Msg::PhoneCalls(device, rows));
+                    break;
+                }
+            }
+        }
     });
 }
 
