@@ -462,6 +462,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "search.recent",
             "search.recent_apps",
             "search.phone_link",
+            "search.blur_phone_photos",
             "search.places",
             "search.all_apps",
             "search.apps_as",
@@ -1095,6 +1096,9 @@ fn search(l: &mut List) {
     }
     l.toggle(tr("Show recent apps"), "", cfg.search.recent_apps, |c| c.search.recent_apps ^= true);
     l.toggle(tr("Phone Link"), tr("Show Phone Link beside Start"), cfg.search.phone_link, |c| c.search.phone_link ^= true);
+    if cfg.search.phone_link {
+        l.toggle(tr("Blur photo previews"), tr("Keep Phone Link photos private until you open them"), cfg.search.blur_phone_photos, |c| c.search.blur_phone_photos ^= true);
+    }
     for id in &st.recent_apps.hidden {
         l.button(&st.app_name(id), tr("Removed from recent apps"), tr("Show again"), Act::RecentRestore(id.clone()));
     }

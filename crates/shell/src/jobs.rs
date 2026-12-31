@@ -107,7 +107,7 @@ pub enum Msg {
     /// The last files of the app whose menu was opened.
     Documents(u64, Vec<String>),
     Phone(u64, Option<PhoneMedia>),
-    PhonePhotos(String, Option<Vec<(String, Pixels)>>),
+    PhonePhotos(String, bool, Option<Vec<(String, Pixels)>>),
     Files(String, Vec<os::files::Hit>),
     Weather(u64, Option<Weather>),
     Towns(u64, Vec<Town>),
@@ -479,12 +479,12 @@ pub fn phone(link: &Link) {
 }
 
 /// A cloud-backed photo can take seconds. Keep it off both the card and app icon workers.
-pub fn phone_photos(link: &Link, name: String, cached: Vec<String>) {
+pub fn phone_photos(link: &Link, name: String, blur: bool, cached: Vec<String>) {
     let link = link.clone();
     thread("phone photos", move || {
         let paths = os::phone::camera_photos(&name);
-        let changed = (paths != cached).then(|| paths.into_iter().filter_map(|p| os::phone::thumbnail(&p).map(|px| (p, px))).collect());
-        link.send(Msg::PhonePhotos(name, changed));
+        let changed = (paths != cached).then(|| paths.into_iter().filter_map(|p| os::phone::thumbnail(&p, blur).map(|px| (p, px))).collect());
+        link.send(Msg::PhonePhotos(name, blur, changed));
     });
 }
 

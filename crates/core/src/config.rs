@@ -1001,6 +1001,7 @@ pub struct SearchCfg {
     pub hidden: Vec<String>,
     pub recent_apps: bool,
     pub phone_link: bool,
+    pub blur_phone_photos: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1268,6 +1269,7 @@ impl Default for SearchCfg {
             recent: true,
             recent_apps: true,
             phone_link: true,
+            blur_phone_photos: true,
             places: false,
             all_apps: true,
             apps_as: AppsAs::Grid,
@@ -1521,6 +1523,8 @@ phone_link=false
         );
         assert_eq!(cfg.search.apps_as, AppsAs::List);
         assert!(!cfg.search.pinned && cfg.search.recent_apps && !cfg.search.phone_link);
+        assert!(cfg.search.blur_phone_photos);
+        assert!(!Config::parse("[search]\nblur_phone_photos=false").search.blur_phone_photos);
         assert_eq!(Config::parse(&cfg.text().unwrap()).search, cfg.search);
     }
     use super::*;

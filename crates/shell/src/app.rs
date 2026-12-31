@@ -1944,12 +1944,12 @@ impl App {
                 if let Some(phone) = &st.phone {
                     if st.phone_slot && st.loading_photos.as_ref() != Some(&phone.name) {
                         st.loading_photos = Some(phone.name.clone());
-                        jobs::phone_photos(&self.link, phone.name.clone(), st.phone_photos.iter().map(|(p, _)| p.clone()).collect());
+                        jobs::phone_photos(&self.link, phone.name.clone(), st.cfg.search.blur_phone_photos, st.phone_photos.iter().map(|(p, _)| p.clone()).collect());
                     }
                 }
             }
-            Msg::PhonePhotos(name, photos) => {
-                if st.loading_photos.as_ref() == Some(&name) {
+            Msg::PhonePhotos(name, blur, photos) => {
+                if blur == st.cfg.search.blur_phone_photos && st.loading_photos.as_ref() == Some(&name) {
                     st.loading_photos = None;
                     if st.cfg.search.phone_link && st.phone.as_ref().is_some_and(|p| p.name == name) {
                         if let Some(photos) = photos {
@@ -3751,6 +3751,10 @@ impl App {
             self.lyrics();
         }
         self.st.stash.most = Some(now.feeds.remember);
+        if was.search.blur_phone_photos != now.search.blur_phone_photos || was.search.phone_link != now.search.phone_link {
+            self.st.phone_photos.clear();
+            self.st.loading_photos = None;
+        }
         if was.weather.town != now.weather.town {
             self.st.weather = None;
             self.st.towns.clear();

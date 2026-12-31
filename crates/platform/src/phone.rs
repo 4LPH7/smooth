@@ -52,8 +52,16 @@ fn newest(files: impl Iterator<Item = std::fs::DirEntry>) -> Vec<String> {
     photos.into_iter().filter_map(|(_, p)| p.into_os_string().into_string().ok()).collect()
 }
 
-pub fn thumbnail(path: &str) -> Option<crate::image::Pixels> {
-    crate::apps::thumbnail(path, 192).or_else(|| crate::image::load(path, 192).ok())
+/// In private mode only the blurred colour swatch leaves the worker.
+pub fn thumbnail(path: &str, blur: bool) -> Option<crate::image::Pixels> {
+    let size = if blur { 48 } else { 192 };
+    let image = crate::apps::thumbnail(path, size).or_else(|| crate::image::load(path, size as u32).ok())?;
+    if !blur {
+        return Some(image);
+    }
+    let mut preview = image.shrink(12, 12);
+    preview.blur(3);
+    Some(preview)
 }
 
 /// Whether Windows Phone Link is installed for this user.
@@ -112,7 +120,7 @@ mod tests {
             let all_ms_phone = st.actions.iter().all(|a| a.url.starts_with("ms-phone:")) && st.recent.iter().all(|r| r.url.starts_with("ms-phone:"));
             let _ = unsafe { windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED) };
             let photos = camera_photos(&st.name);
-            let loaded = photos.iter().filter(|p| thumbnail(p).is_some()).count();
+            let loaded = photos.iter().filter_map(|p| thumbnail(p, true)).inspect(|p| assert!(p.w <= 12 && p.h <= 12)).count();
             println!("camera_photos={} thumbnails={loaded}", photos.len());
             assert!(photos.len() <= 4);
             let raw_wall_len = st.wallpaper.as_ref().map(Vec::len).unwrap_or(0);

@@ -635,7 +635,11 @@ fn draw_phone(ui: &mut Ui, mut a: Rect, phone: &PhoneState) {
     if !st.phone_photos.is_empty() && a.h >= 96.0 {
         // Anchor at the foot so a late thumbnail cannot move a notification under the pointer.
         let mut photos = a.cut_bottom(96.0);
-        ui.text(tr("Photos"), photos.cut_top(26.0).inset(4.0, 0.0), 12.0, 600, c.dim);
+        let mut heading = photos.cut_top(26.0).inset(4.0, 0.0);
+        if st.cfg.search.blur_phone_photos {
+            ui.p.icon(g::LOCK, heading.cut_right(16.0), 12.0, c.dim);
+        }
+        ui.text(tr("Photos"), heading, 12.0, 600, c.dim);
         let row = photos.cut_top(62.0);
         for (i, ((path, bmp), tile)) in st.phone_photos.iter().zip(row.columns(4, 8.0)).enumerate() {
             ui.p.image(bmp, tile, 11.0, 1.0);
