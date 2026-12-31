@@ -72,6 +72,10 @@ fn primary_panel(w: &What) -> bool {
     matches!(w, What::Start | What::Home | What::Player | What::Quick(_))
 }
 
+fn frosted_panel(w: &What) -> bool {
+    primary_panel(w) || matches!(w, What::Settings(_))
+}
+
 fn overlaps(a: Rect, b: Rect) -> bool {
     a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
 }
@@ -322,6 +326,7 @@ pub struct Overlay {
     carriers: Vec<(Island, Carrier)>,
     pop: Option<Surface>,
     panel_glass: Option<smooth_compose::Glass>,
+    home_shrink_after: Option<Instant>,
     sheet: Option<Surface>,
     menu: Option<Surface>,
     note: Option<Surface>,
@@ -417,6 +422,7 @@ impl Overlay {
             carriers: vec![],
             pop: None,
             panel_glass: None,
+            home_shrink_after: None,
             sheet: None,
             menu: None,
             note: None,
@@ -728,7 +734,7 @@ impl Overlay {
         // Beside an upright bar a panel comes out of its island and goes back into it.
         let (side, scale) = (self.side, self.scale);
         let source = |w: &What, bar: &[(Island, Surface)]| {
-            let i = panel_owner(w).filter(|i| edge.upright() && *w != What::Start && side.shows(*i))?;
+            let i = panel_owner(w).filter(|i| edge.upright() && !frosted_panel(w) && side.shows(*i))?;
             let r = bar.iter().find(|b| b.0 == i).map(|b| b.1.rect)?;
             Some(Shape { rect: px(r, scale), radius: views::radius(st, &What::Island(i), (r.w, r.h)) * scale })
         };
@@ -904,12 +910,15 @@ impl Overlay {
                         continue;
                     }
                     let mut make = || -> Result<Surface> {
-                        if let Some(i) = self.leaving.iter().position(|(s, c)| c.is_none() && primary_panel(&p.what) && s.what == p.what) {
+                        let reversing = self.leaving.iter().position(|(s, c)| c.is_none() && frosted_panel(&p.what) && s.what == p.what);
+                        let reuse = if let Some(i) = reversing {
                             let (old, _) = self.leaving.remove(i);
                             self.panels.Children()?.Remove(&old.glass.root)?;
-                            self.panel_glass = Some(old.into_glass());
-                        }
-                        let s = if let Some(glass) = self.panel_glass.take_if(|_| primary_panel(&p.what)) {
+                            Some(old.into_glass())
+                        } else {
+                            self.panel_glass.take_if(|_| primary_panel(&p.what))
+                        };
+                        let s = if let Some(glass) = reuse {
                             glass.glint_off(Duration::ZERO)?;
                             Surface::with_glass(&cx, glass, &p.what, r, anchor)?
                         } else {
@@ -945,7 +954,7 @@ impl Overlay {
                     };
                     // Alt+Tab has waited already, and somebody is waiting for it.
                     let time = if p.what == What::Switcher { motion.popover().mul_f32(0.4) } else { motion.popover() };
-                    note(if p.what == What::Home { s.glass.rise_in(edge.inward(-10.0 * self.scale).1, time) } else { s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time) });
+                    note(if frosted_panel(&p.what) { s.glass.reveal(true, self.scale, motion.reveal(true)) } else { s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time) });
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
@@ -954,7 +963,7 @@ impl Overlay {
                         What::StartFolder(_) => s.fold(motion, folder_icon),
                         _ => match source(&s.what, &self.bar) {
                             Some(to) => s.fold(motion, Some(to)),
-                            None if s.what == What::Home && !motion.reduced => s.glass.fade_out(motion.popover().mul_f32(0.8)),
+                            None if frosted_panel(&s.what) => s.glass.reveal(false, self.scale, motion.reveal(false)),
                             None => s.glass.pop_out(motion.popover().mul_f32(0.8)),
                         },
                     });
@@ -1568,7 +1577,16 @@ impl Overlay {
         let furthest = self.bar.iter().map(|b| self.seat(b.1.rect).far()).fold(self.depth, f32::max);
         let rest = (!open).then(|| ((furthest + REACH) * self.scale).ceil() as i32);
         let full = if self.edge.upright() { self.m.w } else { self.m.h };
-        let left = self.bar.iter().map(|b| b.1.glass.left(now)).max().unwrap_or_default();
+        let mut left = self.bar.iter().map(|b| b.1.glass.left(now)).max().unwrap_or_default();
+        // Only the transparent drawing window stays large between quick toggles.
+        // The input region and Home controls disappear on dismissal as usual.
+        if let Some(until) = self.home_shrink_after {
+            if open || self.out || now >= until {
+                self.home_shrink_after = None;
+            } else {
+                left = left.max(until - now);
+            }
+        }
         let h = |still| smooth_core::layout::show_height(self.reach, rest, full, still);
         let (to, then) = (h(left.is_zero()), h(true));
         self.span(to);
@@ -1608,6 +1626,9 @@ impl Overlay {
                 None => self.panels.Children().and_then(|k| k.Remove(&s.glass.root)),
             };
             if removed.is_ok() && primary_panel(&s.what) {
+                if s.what == What::Home {
+                    self.home_shrink_after = Some(now + Duration::from_millis(350));
+                }
                 self.panel_glass = Some(s.into_glass());
             }
         }
@@ -1761,13 +1782,16 @@ mod tests {
         for floating in [false, true, false] {
             st.cfg.bar.floating_panels = floating;
             for what in [What::Start, What::Home, What::Player, What::Quick(Quick::Main)] {
+                assert!(frosted_panel(&what));
                 assert!(floats(&st, &what));
                 assert_eq!(grows_from(&st, &what), None);
             }
             for what in [What::Clips, What::Code, What::Shot, What::Update] {
+                assert!(!frosted_panel(&what));
                 assert_eq!(grows_from(&st, &what), (!floating).then_some(Island::Pill));
             }
             assert_eq!(grows_from(&st, &What::Weather), (!floating).then_some(Island::Status));
+            assert!(!frosted_panel(&What::Switcher));
             for i in [Island::Memory, Island::Cpu, Island::Gpu, Island::Disk, Island::Network, Island::Ai, Island::Github, Island::ScreenTime, Island::Wallpaper] {
                 assert_eq!(grows_from(&st, &What::Widget(i)), (!floating).then_some(i), "{i:?}");
             }

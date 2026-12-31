@@ -200,6 +200,11 @@ pub struct Glass {
     bare: Cell<bool>,
     lifted: Cell<(f32, f32)>,
     fade_until: Cell<Option<Instant>>,
+    scene: ContainerVisual,
+    live: Cell<bool>,
+    reveal: RefCell<Option<Sweep>>,
+    // One detached effect graph. Its source is cleared whenever the sweep stops.
+    sweep_layers: RefCell<Option<SweepLayers>>,
     solid_mode: Cell<bool>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
@@ -301,7 +306,9 @@ impl Glass {
         shape.SetStrokeThickness(1.0)?;
         rim.Shapes()?.Append(&shape)?;
 
-        let kids = root.Children()?;
+        let scene = c.CreateContainerVisual()?;
+        root.Children()?.InsertAtTop(&scene)?;
+        let kids = scene.Children()?;
         kids.InsertAtTop(&shadow)?;
         kids.InsertAtTop(&body)?;
         kids.InsertAtTop(&bevel)?;
@@ -333,6 +340,10 @@ impl Glass {
             bare: Cell::new(false),
             lifted: Cell::new((0.0, 0.0)),
             fade_until: Cell::new(None),
+            scene,
+            live: Cell::new(false),
+            reveal: RefCell::new(None),
+            sweep_layers: RefCell::new(None),
             solid_mode: Cell::new(false),
             frost: RefCell::new(None),
         })
@@ -413,6 +424,9 @@ impl Glass {
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
         let c = &self.gfx.compositor;
         let is_solid = matches!(s.backdrop, Backdrop::Solid);
+        self.finish_reveal()?;
+        self.sweep_layers.take();
+        self.live.set(matches!(s.backdrop, Backdrop::Live));
         self.solid_mode.set(is_solid);
         match &s.backdrop {
             Backdrop::Live => {
@@ -597,6 +611,9 @@ impl Glass {
     /// Head for a shape. `None` jumps there.
     pub fn move_to(&self, s: Shape, spring: Option<Spring>) -> Result<()> {
         let now = Instant::now();
+        if self.reveal.borrow().is_some() && self.target().rect != s.rect {
+            self.finish_reveal()?;
+        }
         let target = self.numbers(s);
         let mut vals = self.values.borrow_mut();
         for (i, a) in vals.iter_mut().enumerate() {
@@ -643,6 +660,7 @@ impl Glass {
         self.visible.get()
     }
     pub fn show(&self) -> Result<()> {
+        self.finish_reveal()?;
         self.visible.set(true);
         self.fade_until.set(None);
         self.root.SetIsVisible(true)?;
@@ -650,6 +668,7 @@ impl Glass {
         scale(&self.root, None, 1.0, None, Duration::ZERO)
     }
     pub fn hide(&self) -> Result<()> {
+        self.finish_reveal()?;
         self.visible.set(false);
         self.fade_until.set(None);
         self.root.SetIsVisible(false)
@@ -718,25 +737,198 @@ impl Glass {
         self.fade_out(time)?;
         zoom(&self.root, None, 0.96, time)
     }
-    /// Keep a large panel's live backdrop fixed. Only its foreground travels,
-    /// finishing within the exit time even if the user closes it immediately.
-    pub fn rise_in(&self, dy: f32, time: Duration) -> Result<()> {
+    /// A fixed panel behind a moving band of frost. Only the sweep position
+    /// changes each frame, and the compositor owns that animation.
+    pub fn reveal(&self, opening: bool, k: f32, time: Duration) -> Result<()> {
         if time.is_zero() {
-            return self.show();
+            return if opening { self.show() } else { self.hide() };
         }
-        if !self.leaving() {
-            // The cached glass may have last closed with a zoom.
-            scale(&self.root, None, 1.0, None, Duration::ZERO)?;
-            let c = &self.gfx.compositor;
-            let a = c.CreateScalarKeyFrameAnimation()?;
-            a.InsertKeyFrame(0.0, dy)?;
-            a.InsertKeyFrameWithEasingFunction(1.0, 0.0, &ease(c)?)?;
-            a.SetDuration(span(time.mul_f32(0.8)))?;
-            for v in [&self.content, &self.above] {
-                v.StartAnimation(h!("Offset.Y"), &a)?;
+        let now = Instant::now();
+        let from = self.reveal.borrow().as_ref().map_or(if opening { 0. } else { 1. }, |s| s.phase(now));
+        let to = if opening { 1. } else { 0. };
+        let duration = time.mul_f32((to - from).abs().sqrt());
+        if duration < Duration::from_millis(1) {
+            return if opening { self.show() } else { self.hide() };
+        }
+        if self.solid_mode.get() || self.sweep(from, to, now, duration, k).is_err() {
+            self.finish_reveal()?;
+            let fade = time.mul_f32(140. / 380.);
+            return if opening { self.fade_in(fade) } else { self.fade_out(fade) };
+        }
+        self.visible.set(opening);
+        self.fade_until.set((!opening).then_some(now + duration));
+        self.root.SetIsVisible(true)
+    }
+
+    fn prepare_sweep(&self, k: f32) -> Result<SweepLayers> {
+        let c = &self.gfx.compositor;
+        let shape = self.target();
+        let generation = self.gfx.generation();
+        if let Some(saved) = self.sweep_layers.take().filter(|v| v.shape == shape && v.scale == k && v.generation == generation) {
+            return Ok(saved);
+        }
+        let r = shape.rect;
+        let pad = (44. * k).ceil();
+        let bounds = rect(r.x - pad, r.y - pad, r.w + 2. * pad, r.h + 2. * pad);
+        let size = Vector2 { X: bounds.w, Y: bounds.h };
+        let pos = Vector3 { X: bounds.x, Y: bounds.y, Z: 0. };
+        let depth = r.h * 0.42;
+        let travel = r.h + depth;
+        let front = |offset: f32| -> Result<ExpressionAnimation> {
+            let e = self.expr(h!("g.phase * travel + base"))?;
+            e.SetScalarParameter(h!("travel"), travel)?;
+            e.SetScalarParameter(h!("base"), offset - depth)?;
+            Ok(e)
+        };
+        let mask = |brush: CompositionBrush, origin: f32, clear: bool| -> Result<CompositionMaskBrush> {
+            let gradient = c.CreateLinearGradientBrush()?;
+            gradient.SetMappingMode(CompositionMappingMode::Absolute)?;
+            gradient.SetEndPoint(Vector2 { X: 0., Y: depth })?;
+            for (at, alpha) in if clear { [(0.12, 1.), (0.25, 0.90), (0.35, 0.45), (0.46, 0.04), (0.55, 0.)] } else { [(0.60, 1.), (0.70, 0.88), (0.81, 0.50), (0.92, 0.1), (1., 0.)] } {
+                gradient.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(Color::WHITE.alpha(alpha)))?)?;
+            }
+            gradient.StartAnimation(h!("Offset.Y"), &front(origin)?)?;
+            let m = c.CreateMaskBrush()?;
+            m.SetSource(&brush)?;
+            m.SetMask(&gradient)?;
+            Ok(m)
+        };
+
+        // A host backdrop needs to remain in the window. Only sample the
+        // foreground through the visual surface, never the desktop.
+        let layers = c.CreateContainerVisual()?;
+        if self.live.get() {
+            let live = c.CreateSpriteVisual()?;
+            live.SetSize(Vector2 { X: r.w, Y: r.h })?;
+            live.SetOffset(Vector3 { X: r.x, Y: r.y, Z: 0. })?;
+            live.SetBrush(&mask(self.backdrop.Brush()?, 0., false)?)?;
+            let geo = c.CreateRoundedRectangleGeometry()?;
+            let radius = shape.radius;
+            geo.SetSize(live.Size()?)?;
+            geo.SetCornerRadius(Vector2 { X: radius, Y: radius })?;
+            live.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
+            layers.Children()?.InsertAtTop(&live)?;
+        }
+        let image = c.CreateVisualSurface()?;
+        image.SetSourceOffset(Vector2 { X: pos.X, Y: pos.Y })?;
+        image.SetSourceSize(size)?;
+        let pane = c.CreateSpriteVisual()?;
+        pane.SetSize(size)?;
+        pane.SetOffset(pos)?;
+        let sharp = c.CreateSurfaceBrushWithSurface(&image)?;
+        pane.SetBrush(&mask(sharp.cast()?, pad, true)?)?;
+        layers.Children()?.InsertAtTop(&pane)?;
+
+        // Short overlapping strips approximate the cubic blur ramp. Sample
+        // the same stationary page in each, shifting only the lifted edge.
+        let band = c.CreateContainerVisual()?;
+        band.SetOffset(Vector3 { X: r.x, Y: 0., Z: 0. })?;
+        band.StartAnimation(h!("Offset.Y"), &front(r.y)?)?;
+        let clip = c.CreateContainerVisual()?;
+        clip.SetClip(&self.content.Parent()?.Clip()?)?;
+        clip.Children()?.InsertAtTop(&band)?;
+        layers.Children()?.InsertAtTop(&clip)?;
+        for (start, peak, end) in [(0.08, 0.32, 0.55), (0.32, 0.55, 0.80), (0.55, 0.80, 1.)] {
+            let sample = c.CreateSurfaceBrushWithSurface(&image)?;
+            sample.SetStretch(CompositionStretch::None)?;
+            sample.SetHorizontalAlignmentRatio(0.)?;
+            sample.SetVerticalAlignmentRatio(0.)?;
+            sample.SetOffset(Vector2 { X: -pad, Y: 0. })?;
+            let offset =
+                self.expr(h!("base - travel * g.phase - height * 0.38 * (0.35 * ((g.phase * 1.42 - lag) * cosine * 5.1 / (5.1 - (g.phase * 1.42 - lag) * sine) - (g.phase * 1.42 - lag)) + rim)"))?;
+            offset.SetScalarParameter(h!("lag"), 0.42 * (1. - peak))?;
+            let angle = 1.15_f32 * peak;
+            offset.SetScalarParameter(h!("sine"), angle.sin())?;
+            offset.SetScalarParameter(h!("cosine"), angle.cos())?;
+            offset.SetScalarParameter(h!("rim"), 0.008 * (peak * std::f32::consts::PI).sin())?;
+            offset.SetScalarParameter(h!("height"), r.h)?;
+            offset.SetScalarParameter(h!("base"), depth * (1. - start) - pad)?;
+            offset.SetScalarParameter(h!("travel"), travel)?;
+            sample.StartAnimation(h!("Offset.Y"), &offset)?;
+            let sigma = 72. * k * peak * peak * peak;
+            let src = CompositionEffectSourceParameter::Create(h!("page"))?;
+            let blur = c.CreateEffectFactory(&Effect::blur(src.cast()?, sigma))?.CreateBrush()?;
+            blur.SetSourceParameter(h!("page"), &sample)?;
+            let gradient = c.CreateLinearGradientBrush()?;
+            gradient.SetEndPoint(Vector2 { X: 0., Y: 1. })?;
+            for (at, alpha) in [(0., 0.), ((peak - start) / (end - start), if end == 1. { 0.55 } else { 1. }), (1., 0.)] {
+                gradient.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(Color::WHITE.alpha(alpha)))?)?;
+            }
+            let m = c.CreateMaskBrush()?;
+            m.SetSource(&blur)?;
+            m.SetMask(&gradient)?;
+            let strip = c.CreateSpriteVisual()?;
+            strip.SetSize(Vector2 { X: r.w, Y: depth * (end - start) })?;
+            strip.SetOffset(Vector3 { X: 0., Y: depth * start, Z: 0. })?;
+            strip.SetBrush(&m)?;
+            band.Children()?.InsertAtTop(&strip)?;
+        }
+        let sheen = c.CreateLinearGradientBrush()?;
+        sheen.SetEndPoint(Vector2 { X: 0., Y: 1. })?;
+        for (at, col) in [
+            (0., Color::WHITE.alpha(0.)),
+            (0.23, Color::WHITE.alpha(0.)),
+            (0.50, Color::WHITE.alpha(0.10)),
+            (0.68, Color::WHITE.alpha(0.)),
+            (0.78, Color::BLACK.alpha(0.09)),
+            (1., Color::BLACK.alpha(0.)),
+        ] {
+            sheen.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col))?)?;
+        }
+        let light = c.CreateSpriteVisual()?;
+        light.SetSize(Vector2 { X: r.w, Y: depth })?;
+        light.SetBrush(&sheen)?;
+        band.Children()?.InsertAtTop(&light)?;
+
+        Ok(SweepLayers { visual: layers, image, shape, scale: k, generation })
+    }
+
+    fn sweep(&self, from: f32, to: f32, now: Instant, duration: Duration, k: f32) -> Result<()> {
+        let c = &self.gfx.compositor;
+        if self.reveal.borrow().is_none() {
+            self.props.InsertScalar(h!("phase"), from)?;
+            let layers = self.prepare_sweep(k)?;
+            self.root.SetScale(Vector3 { X: 1., Y: 1., Z: 1. })?;
+            self.root.SetOpacity(1.)?;
+            let visual = layers.visual.clone();
+            layers.image.SetSourceVisual(&self.scene)?;
+            self.reveal.replace(Some(Sweep { layers, from, to, now, duration }));
+            self.root.Children()?.InsertAtTop(&visual)?;
+            self.root.Children()?.Remove(&self.scene)?;
+            if self.live.get() {
+                self.backdrop.SetIsVisible(false)?;
             }
         }
-        self.fade_in(time)
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        let linear = c.CreateLinearEasingFunction()?;
+        for i in 0..=32 {
+            let t = i as f32 / 32.;
+            a.InsertKeyFrameWithEasingFunction(t, phase_at(from, to, t), &linear)?;
+        }
+        a.SetDuration(span(duration))?;
+        self.props.StartAnimation(h!("phase"), &a)?;
+        if let Some(s) = self.reveal.borrow_mut().as_mut() {
+            (s.from, s.to, s.now, s.duration) = (from, to, now, duration);
+        }
+        Ok(())
+    }
+
+    fn finish_reveal(&self) -> Result<()> {
+        if let Some(s) = self.reveal.take() {
+            let children = self.root.Children()?;
+            if self.scene.Parent().is_err() {
+                children.InsertAtTop(&self.scene)?;
+            }
+            self.backdrop.SetIsVisible(true)?;
+            if s.layers.visual.Parent().is_ok() {
+                children.Remove(&s.layers.visual)?;
+            }
+            self.props.StopAnimation(h!("phase"))?;
+            if s.layers.image.SetSourceVisual(None::<&Visual>).is_ok() {
+                self.sweep_layers.replace(Some(s.layers));
+            }
+        }
+        Ok(())
     }
     /// Appear in place. On its way out it turns around where it is.
     pub fn fade_in(&self, time: Duration) -> Result<()> {
@@ -757,9 +949,13 @@ impl Glass {
     }
     /// Finish a `pop_out`. Returns when to call again.
     pub fn tick(&self, now: Instant) -> Result<Option<Instant>> {
+        let reveal = self.reveal.borrow().as_ref().map(|s| s.now + s.duration);
+        if reveal.is_some_and(|until| now >= until) {
+            self.finish_reveal()?;
+        }
         match self.fade_until.get() {
             Some(t) if now >= t => self.hide().map(|_| None),
-            other => Ok(other),
+            other => Ok(other.into_iter().chain(reveal.filter(|until| *until > now)).min()),
         }
     }
 }
@@ -877,6 +1073,48 @@ pub fn ease(c: &Compositor) -> Result<CubicBezierEasingFunction> {
     c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })
 }
 
+struct SweepLayers {
+    visual: ContainerVisual,
+    image: CompositionVisualSurface,
+    shape: Shape,
+    scale: f32,
+    generation: u64,
+}
+
+struct Sweep {
+    layers: SweepLayers,
+    from: f32,
+    to: f32,
+    now: Instant,
+    duration: Duration,
+}
+
+impl Sweep {
+    fn phase(&self, now: Instant) -> f32 {
+        phase_at(self.from, self.to, (now.saturating_duration_since(self.now).as_secs_f32() / self.duration.as_secs_f32()).min(1.))
+    }
+}
+
+// Normalized critical damping, identical to the interactive preview.
+fn phase_at(from: f32, to: f32, t: f32) -> f32 {
+    let f = |x: f32| 1. - (1. + x) * (-x).exp();
+    from + (to - from) * (f(t * 6.5) / f(6.5))
+}
+
+#[test]
+fn sweep_lands_and_reverses_without_jumping() {
+    for (from, to) in [(0., 1.), (1., 0.), (0.42, 1.), (0.85, 0.)] {
+        let mut previous = from;
+        for i in 0..=100 {
+            let phase = phase_at(from, to, i as f32 / 100.);
+            assert!((phase - previous) * (to - from) >= 0.);
+            assert_eq!(phase_at(phase, from, 0.), phase);
+            previous = phase;
+        }
+        assert_eq!(previous, to);
+    }
+}
+
 #[test]
 fn live_panel_reopens_without_a_stale_hide_or_continuous_sampling() -> Result<()> {
     use windows::Win32::System::WinRT::*;
@@ -887,7 +1125,8 @@ fn live_panel_reopens_without_a_stale_hide_or_continuous_sampling() -> Result<()
     let palette = Palette::new(true, rgb(0x548eff), 0.75);
     glass.style(&GlassStyle::new(&gfx, Backdrop::Live, 1.25, (1.0, 1.0), (0.0, 1.0))?, &palette)?;
     assert_eq!(glass.lens.Children()?.Count()?, 0);
-    let time = smooth_motion::Motion::default().popover();
+    let motion = smooth_motion::Motion::default();
+    let time = motion.popover();
     glass.move_to(Shape { rect: rect(240., 80., 570., 840.), radius: 26. }, None)?;
     let origin = (525., 920.);
     glass.pop_in(origin, time)?;
@@ -898,25 +1137,43 @@ fn live_panel_reopens_without_a_stale_hide_or_continuous_sampling() -> Result<()
     assert!(glass.visible() && glass.root.IsVisible()?);
     glass.pop_out(Duration::ZERO)?;
     assert!(!glass.root.IsVisible()?);
-    for dy in [16., -16.].into_iter().cycle().take(60) {
-        glass.rise_in(dy, time)?;
-        glass.fade_out(time.mul_f32(0.8))?;
-        glass.rise_in(dy, time)?;
+    let time = motion.reveal(true);
+    for _ in 0..60 {
+        glass.reveal(true, 1.25, time)?;
+        assert!(glass.reveal.borrow().is_some());
+        assert!(glass.scene.Parent().is_err() && !glass.backdrop.IsVisible()?);
+        glass.reveal.borrow_mut().as_mut().unwrap().now -= time / 4;
+        glass.reveal(false, 1.25, motion.reveal(false))?;
+        assert!(glass.leaving() && glass.reveal.borrow().as_ref().unwrap().from > 0.4);
+        glass.reveal(true, 1.25, time)?;
         let later = Instant::now() + Duration::from_secs(1);
         assert!(glass.tick(later)?.is_none());
+        assert!(glass.reveal.borrow().is_none() && glass.scene.Parent().is_ok() && glass.backdrop.IsVisible()?);
         assert!(glass.visible() && glass.root.IsVisible()?);
-        glass.fade_out(time.mul_f32(0.8))?;
+        let image = glass.sweep_layers.borrow().as_ref().unwrap().image.clone();
+        assert!(image.SourceVisual().is_err());
+        glass.reveal(false, 1.25, motion.reveal(false))?;
+        assert_eq!(glass.reveal.borrow().as_ref().unwrap().layers.image, image);
         glass.tick(later)?;
         assert!(!glass.root.IsVisible()?);
+        assert_eq!(glass.root.Children()?.Count()?, 1);
+        assert!(image.SourceVisual().is_err());
     }
-    glass.rise_in(-16., Duration::ZERO)?;
+    glass.reveal(true, 1.25, Duration::ZERO)?;
+    assert!(glass.reveal.borrow().is_none());
     assert!(glass.visible() && !glass.leaving());
     // Local border bounds must never become the wallpaper's sampling bounds.
     glass.resize_overlay(2560., 1440.)?;
     let wallpaper = gfx.compositor.CreateColorBrush()?.cast()?;
     glass.style(&GlassStyle::new(&gfx, Backdrop::Wallpaper(wallpaper), 1.25, (1.0, 1.0), (0.0, 1.0))?, &palette)?;
     assert_eq!(glass.backdrop.Size()?, Vector2 { X: 2560., Y: 1440. });
+    glass.reveal(true, 1.25, time)?;
+    assert!(glass.reveal.borrow().is_some() && glass.backdrop.IsVisible()?);
+    glass.move_to(Shape { rect: rect(310., 80., 590., 810.), radius: 26. }, None)?;
+    assert!(glass.reveal.borrow().is_none() && glass.scene.Parent().is_ok());
     glass.style(&GlassStyle::new(&gfx, Backdrop::Solid, 1.25, (1.0, 1.0), (0.0, 1.0))?, &palette)?;
+    glass.reveal(true, 1.25, time)?;
+    assert!(glass.reveal.borrow().is_none());
     assert!(!glass.glint.IsVisible()?);
     Ok(())
 }
