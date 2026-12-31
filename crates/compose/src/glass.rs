@@ -756,7 +756,7 @@ impl Glass {
             return if opening { self.fade_in(fade) } else { self.fade_out(fade) };
         }
         self.visible.set(opening);
-        self.fade_until.set((!opening).then_some(now + duration));
+        self.fade_until.set(self.reveal.borrow().as_ref().filter(|_| !opening).map(|s| s.now + s.duration));
         self.root.SetIsVisible(true)
     }
 
@@ -773,7 +773,8 @@ impl Glass {
         let size = Vector2 { X: bounds.w, Y: bounds.h };
         let pos = Vector3 { X: bounds.x, Y: bounds.y, Z: 0. };
         let depth = r.h * 0.42;
-        let travel = r.h + depth;
+        // Clear the shadow as well before handing back to the live panel.
+        let travel = r.h + depth + pad;
         let front = |offset: f32| -> Result<ExpressionAnimation> {
             let e = self.expr(h!("g.phase * travel + base"))?;
             e.SetScalarParameter(h!("travel"), travel)?;
@@ -835,7 +836,8 @@ impl Glass {
             sample.SetVerticalAlignmentRatio(0.)?;
             sample.SetOffset(Vector2 { X: -pad, Y: 0. })?;
             let offset =
-                self.expr(h!("base - travel * g.phase - height * 0.38 * (0.35 * ((g.phase * 1.42 - lag) * cosine * 5.1 / (5.1 - (g.phase * 1.42 - lag) * sine) - (g.phase * 1.42 - lag)) + rim)"))?;
+                self.expr(h!("base - travel * g.phase - height * 0.38 * (0.35 * ((g.phase * span - lag) * cosine * 5.1 / (5.1 - (g.phase * span - lag) * sine) - (g.phase * span - lag)) + rim)"))?;
+            offset.SetScalarParameter(h!("span"), travel / r.h)?;
             offset.SetScalarParameter(h!("lag"), 0.42 * (1. - peak))?;
             let angle = 1.15_f32 * peak;
             offset.SetScalarParameter(h!("sine"), angle.sin())?;
@@ -908,7 +910,8 @@ impl Glass {
         a.SetDuration(span(duration))?;
         self.props.StartAnimation(h!("phase"), &a)?;
         if let Some(s) = self.reveal.borrow_mut().as_mut() {
-            (s.from, s.to, s.now, s.duration) = (from, to, now, duration);
+            // Compiling the first blur graph must not consume the animation.
+            (s.from, s.to, s.now, s.duration) = (from, to, Instant::now(), duration);
         }
         Ok(())
     }
