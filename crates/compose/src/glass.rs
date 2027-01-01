@@ -39,6 +39,7 @@ pub enum Backdrop {
 
 pub struct GlassStyle {
     pub backdrop: Backdrop,
+    pub from_bottom: bool,
     /// None at all, if nobody wants one.
     shadow: Option<CompositionNineGridBrush>,
     shadow_reach: f32,
@@ -64,7 +65,7 @@ impl GlassStyle {
         };
         let shadow = if strength > 0.0 { Some(make()?) } else { None };
         let drop = (reach * 0.18).round();
-        Ok(GlassStyle { backdrop, shadow, shadow_reach: reach, shadow_drop: (way.0 * drop, way.1 * drop) })
+        Ok(GlassStyle { backdrop, from_bottom: false, shadow, shadow_reach: reach, shadow_drop: (way.0 * drop, way.1 * drop) })
     }
 }
 
@@ -231,7 +232,7 @@ impl Glass {
         self.finish_reveal()?;
         let frosted = self.frost_panel.is_some() && !matches!(s.backdrop, Backdrop::Solid);
         if let Some(f) = &self.frost_panel {
-            f.reset(matches!(s.backdrop, Backdrop::Live));
+            f.reset(matches!(s.backdrop, Backdrop::Live), s.from_bottom);
         }
         let c = &self.gfx.compositor;
         match &s.backdrop {

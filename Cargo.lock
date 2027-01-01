@@ -183,7 +183,9 @@ dependencies = [
  "smooth-motion",
  "smooth-platform",
  "windows",
+ "windows-collections",
  "windows-core",
+ "windows-future",
  "windows-numerics",
  "winresource",
 ]

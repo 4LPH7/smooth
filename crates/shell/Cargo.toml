@@ -18,8 +18,19 @@ smooth-compose.workspace = true
 smooth-platform.workspace = true
 serde_json.workspace = true
 windows.workspace = true
+windows-collections = "0.3"
+windows-future.workspace = true
 windows-core.workspace = true
 windows-numerics.workspace = true
 
 [build-dependencies]
 winresource = "0.1"
+
+[features]
+default = ["Win32_Graphics_Dxgi","Graphics_DirectX","Graphics_DirectX_Direct3D11","UI_Composition","System","UI"]
+Win32_Graphics_Dxgi=[]
+Graphics_DirectX=[]
+Graphics_DirectX_Direct3D11=[]
+UI_Composition=[]
+System=[]
+UI=[]
