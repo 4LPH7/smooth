@@ -348,6 +348,7 @@ pub struct Overlay {
     menu: Option<Surface>,
     note: Option<Surface>,
     lyrics: Option<Surface>,
+    lyrics_neck: Option<Layer>,
     sub: Option<Surface>,
     tip: Option<Surface>,
     /// The picture under the pointer, and the outline and the shade of the place the window goes to.
@@ -445,6 +446,7 @@ impl Overlay {
             menu: None,
             note: None,
             lyrics: None,
+            lyrics_neck: None,
             sub: None,
             tip: None,
             cargo: None,
@@ -1008,6 +1010,9 @@ impl Overlay {
                 (None, None) => {}
             }
         }
+        if self.lyrics_neck.is_some() && (st.lyrics_drag.is_none() || self.lyrics.is_none() || motion.reduced) {
+            note(self.release_neck(motion));
+        }
         note(self.haul(st, motion, shown.cargo.as_ref(), dirty));
         if self.cargo.is_none() {
             self.pictures(motion);
@@ -1033,6 +1038,49 @@ impl Overlay {
         !self.kept_off && st.lyrics_widget(self.m.id)
     }
 
+    // Paint the curved join once per drag. Movement only changes compositor transforms.
+    fn stretch_neck(&mut self, st: &State, r: Rect) -> Result<()> {
+        let (glass, pull) = layout::lyrics_pull(st, self.ctx, r);
+        if pull <= 0.0 {
+            if let Some(layer) = &self.lyrics_neck {
+                layer.visual.SetOpacity(0.0)?;
+            }
+            return Ok(());
+        }
+        let k = self.scale;
+        if self.lyrics_neck.is_none() {
+            let layer = self.gfx.layer()?;
+            layer.paint(160.0, 96.0, k, |p| {
+                let cap = rect(1.0, 0.5, 158.0, 14.0);
+                p.fill(cap, 7.0, st.pal.solid);
+                p.stroke(cap, 7.0, 1.0, st.pal.rim.0);
+                let edge = |i: i32, side: f32| {
+                    let t = i as f32 / 32.0;
+                    let half = 6.0 + 52.0 * (2.0 * t - 1.0).powi(4);
+                    (80.0 + side * half, 13.5 + 82.5 * t)
+                };
+                let neck = (0..=32).map(|i| edge(i, -1.0)).chain((0..=32).rev().map(|i| edge(i, 1.0))).collect();
+                p.contours(&[neck], p.area(), st.pal.solid);
+            })?;
+            self.panels.Children()?.InsertAtBottom(&layer.visual)?;
+            self.lyrics_neck = Some(layer);
+        }
+        let v = &self.lyrics_neck.as_ref().unwrap().visual;
+        let top = layout::corner(st, self.ctx, Corner::TopLeft, (0.0, 0.0)).y;
+        let width = 0.2 + 0.8 * pull;
+        v.SetOffset(Vector3 { X: (glass.cx() - 80.0 * width) * k, Y: top * k, Z: 0.0 })?;
+        v.SetScale(Vector3 { X: width, Y: (glass.y - top + 2.0) / 96.0, Z: 1.0 })?;
+        v.SetOpacity((pull * 3.0).min(1.0) * ((glass.y - top) / 5.0).min(1.0))
+    }
+
+    fn release_neck(&mut self, motion: Motion) -> Result<()> {
+        let Some(layer) = self.lyrics_neck.take() else { return Ok(()) };
+        let time = motion.content_out();
+        self.fading_drags.push((layer.visual.cast()?, Instant::now() + time));
+        smooth_compose::glass::go(&layer.visual, h!("Scale.Y"), None, 0.0, motion.retreat(), Duration::ZERO)?;
+        smooth_compose::glass::fade(&layer.visual, None, 0.0, time, Duration::ZERO)
+    }
+
     /// During a drag move the existing glass and input region without repainting its text.
     pub fn move_lyrics(&mut self, st: &State, motion: Motion) {
         let r = layout::lyrics(st, self.ctx);
@@ -1044,6 +1092,9 @@ impl Overlay {
             if to != note.rect {
                 let _ = note.update(&cx, &What::Note, to, 0, None);
             }
+        }
+        if !motion.reduced && st.pal.edge.is_none() {
+            let _ = self.stretch_neck(st, r);
         }
         self.mask(st);
     }
@@ -1631,6 +1682,7 @@ impl Overlay {
         let open = [&self.pop, &self.sheet, &self.menu, &self.sub, &self.note, &self.tip, &self.cargo].into_iter().any(|s| s.is_some())
             || self.bar.iter().any(|b| !matches!(b.1.what, What::Island(_)))
             || !self.leaving.is_empty()
+            || self.lyrics_neck.is_some()
             || !self.fading_drags.is_empty()
             || self.shot_flight.is_some()
             || self.held.is_some()

@@ -294,9 +294,7 @@ impl App {
             Grab::Window | Grab::Beside => {}
             Grab::Tray => self.drag_tray(),
             Grab::Lyrics(dx, dy) => {
-                self.st.cfg.pill.lyrics_docked = false;
-                let width = crate::layout::lyrics(&self.st, self.screens[n].ctx).w;
-                self.st.cfg.pill.lyrics_at = Some(((x - dx - width * 0.5).round() as i32, (y - dy).round() as i32));
+                self.st.lyrics_drag = Some(((x - dx).round() as i32, (y - dy).round() as i32));
                 self.screens[n].move_lyrics(&self.st, self.motion);
             }
             Grab::Sheet(from, was) => {
@@ -959,6 +957,7 @@ impl App {
             self.after(Tick::Save, 400);
             self.dirty |= topic::VIEW;
         }
+        self.st.lyrics_drag = None;
     }
 
     /// The button was released where we could not see it.

@@ -728,6 +728,8 @@ pub struct State {
     pub lyrics: Option<Arc<[Line]>>,
     /// Only while the pinned widget is hovered, focused or recently tapped.
     pub lyrics_controls: bool,
+    /// The pointer's unmodified target. Only save a position when the drag ends.
+    pub lyrics_drag: Option<(i32, i32)>,
     /// The brightness, 0–1, after its keys were pressed, and until when the pill shows it.
     pub light: Option<(f32, Instant)>,
     pub hint: Option<Hint>,
@@ -951,6 +953,7 @@ impl State {
             no_place: Cell::new(None),
             lyrics: None,
             lyrics_controls: false,
+            lyrics_drag: None,
             light: None,
             hint: None,
             keys: None,

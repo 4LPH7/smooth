@@ -2302,6 +2302,7 @@ impl App {
         (self.shown, self.hover, self.edge, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None, None);
         self.st.keys = None;
         self.st.lyrics_controls = false;
+        self.st.lyrics_drag = None;
         self.cancel(Tick::LyricsTouch);
         self.grab = crate::input::Grab::None;
         self.st.pin_drag = None;

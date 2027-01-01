@@ -1304,6 +1304,7 @@ impl Surface {
         self.glass
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
+        let r = if self.what == What::Lyrics && cx.st.lyrics_drag.is_some() && !cx.motion.reduced { crate::layout::lyrics_pull(cx.st, cx.ctx, r).0 } else { r };
         Shape { rect: px(r, cx.scale), radius: views::radius(cx.st, &self.what, (r.w, r.h)) * cx.scale }
     }
     /// Find the icon on the current page, including its scroll offset and monitor scale.

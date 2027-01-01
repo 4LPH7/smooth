@@ -1293,6 +1293,26 @@ fn play_button(ui: &mut Ui, r: Rect, glyph: char, label: &str) {
     ui.spot(r, label, r.h / 2.0, Act::Media(Cmd::Toggle)).tip = Some(label.into());
 }
 
+fn transport(t: &smooth_platform::media::Track) -> [(bool, char, &'static str, Cmd); 3] {
+    let play = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+    [(t.can_prev, g::PREV, tr("Previous"), Cmd::Prev), (true, play.0, play.1, Cmd::Toggle), (t.can_next, g::NEXT, tr("Next"), Cmd::Next)]
+}
+
+fn transport_button(ui: &mut Ui, r: Rect, (can, glyph, label, cmd): (bool, char, &str, Cmd), visible: bool) {
+    if !can {
+        if visible {
+            ui.p.icon(glyph, r, 15.0, ui.c.faint);
+        }
+        ui.spot(r, label, 0.0, Act::None).glow = None;
+    } else if !visible {
+        ui.spot(r, label, r.h / 2.0, Act::Media(cmd));
+    } else if matches!(cmd, Cmd::Toggle) {
+        play_button(ui, r, glyph, label);
+    } else {
+        ui.icon_button(r, glyph, label, Act::Media(cmd));
+    }
+}
+
 /// Keep just the words and the five live frequency bands between interactions.
 fn idle_lyrics(ui: &mut Ui) {
     let st = ui.st;
@@ -1332,17 +1352,21 @@ pub fn lyrics_widget(ui: &mut Ui) {
         row.cut_bottom(7.0);
     }
     let (icon, pin_label, act) = lyrics_pin(st);
-    let (glyph, label) = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
     let pin = row.cut_right(32.0).center(32.0, 32.0);
-    let play = row.cut_right(36.0).center(36.0, 36.0);
-    if !st.lyrics_controls {
-        // Preserve control order for screen readers, even when the chrome is hidden.
+    if st.lyrics_controls {
+        ui.icon_button(pin, icon, pin_label, act);
+    } else {
+        // Keep the same accessible controls when the artwork and buttons fade out.
         ui.spot(pin, pin_label, 16.0, act);
-        ui.spot(play, label, 18.0, Act::Media(Cmd::Toggle));
+    }
+    let keys = row.cut_right(108.0);
+    for (i, button) in transport(t).into_iter().enumerate() {
+        let r = ui.fixed(keys.center(36.0, 36.0).offset((i as f32 - 1.0) * 36.0, 0.0), keys);
+        transport_button(ui, r, button, st.lyrics_controls);
+    }
+    if !st.lyrics_controls {
         return idle_lyrics(ui);
     }
-    ui.icon_button(pin, icon, pin_label, act);
-    play_button(ui, play, glyph, label);
     if row.w >= 200.0 {
         let art = row.cut_left(46.0).center(40.0, 40.0);
         match &st.cover {
@@ -1466,24 +1490,15 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 f.gap(((room - 8.0 - 3.0 * step) / 2.0).max(0.0));
                 step
             };
-            let play = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
-            let mut all = [(t.can_prev, g::PREV, tr("Previous"), Cmd::Prev), (true, play.0, play.1, Cmd::Toggle), (t.can_next, g::NEXT, tr("Next"), Cmd::Next)];
+            let mut all = transport(t);
             if st.rtl {
                 // A song runs from left to right in every language.
                 all.reverse();
             }
-            for (can, glyph, label, cmd) in all {
+            for button in all {
                 f.add(step, |ui, r| {
                     let r = r.center(30.0, 30.0).offset(0.0, if progress { -4.0 } else { 0.0 });
-                    if matches!(cmd, Cmd::Toggle) {
-                        play_button(ui, r, glyph, label);
-                    } else if can {
-                        ui.icon_button(r, glyph, label, Act::Media(cmd));
-                    } else {
-                        // It keeps its place, so that the others keep theirs.
-                        ui.p.icon(glyph, r, 15.0, c.faint);
-                        ui.spot(r, label, 0.0, Act::None).glow = None;
-                    }
+                    transport_button(ui, r, button, true);
                 });
             }
             f.x = keys.width;
@@ -1915,6 +1930,10 @@ mod tests {
             st.rtl = rtl;
             let out = easel.draw(&st, ctx, (r.w, r.h), lyrics_widget);
             assert!(out.wave.is_none() && !st.bare_lyrics());
+            let prev = out.spots.iter().find(|s| matches!(s.act, Act::Media(Cmd::Prev))).unwrap();
+            let play = out.spots.iter().find(|s| matches!(s.act, Act::Media(Cmd::Toggle))).unwrap();
+            let next = out.spots.iter().find(|s| matches!(s.act, Act::Media(Cmd::Next))).unwrap();
+            assert!(prev.r.right() <= play.r.x && play.r.right() <= next.r.x);
             let (line, text, _) = out.verse.unwrap();
             assert_eq!(text, "Line");
             assert!(!out.spots.iter().any(|s| s.r.contains(line.cx(), line.cy())));

@@ -243,10 +243,11 @@ pub fn corner(st: &State, ctx: Ctx, c: Corner, s: (f32, f32)) -> Rect {
 pub fn lyrics(st: &State, ctx: Ctx) -> Rect {
     let lo = corner(st, ctx, Corner::TopLeft, (0.0, 0.0));
     let hi = corner(st, ctx, Corner::BottomRight, (0.0, 0.0));
-    let compact = st.cfg.pill.lyrics_docked && !st.lyrics_controls;
+    let docked = st.cfg.pill.lyrics_docked && st.lyrics_drag.is_none();
+    let compact = docked && !st.lyrics_controls;
     let w = (if compact { 352.0_f32 } else { 424.0 }).min((hi.x - lo.x).max(1.0));
     let h = if compact { 44.0 } else { 66.0 };
-    if st.cfg.pill.lyrics_docked {
+    if docked {
         return rect(((lo.x + hi.x - w) * 0.5).round(), lo.y, w, h);
     }
     // Keep the initial drawing window close to the bar, even when the bar is on the side.
@@ -256,8 +257,24 @@ pub fn lyrics(st: &State, ctx: Ctx) -> Rect {
         Edge::Top => ((lo.x + hi.x - w) * 0.5, lo.y + GAP),
         Edge::Bottom => ((lo.x + hi.x - w) * 0.5, hi.y - h - GAP),
     };
-    let (x, y) = st.cfg.pill.lyrics_at.map_or(at, |(x, y)| (x as f32, y as f32));
+    let (x, y) = match st.lyrics_drag {
+        Some((cx, y)) => (cx as f32 - w * 0.5, y as f32),
+        None => st.cfg.pill.lyrics_at.map_or(at, |(x, y)| (x as f32, y as f32)),
+    };
     rect(x.round().clamp(lo.x, (hi.x - w).max(lo.x)), y.round().clamp(lo.y, (hi.y - h).max(lo.y)), w, h)
+}
+
+/// Pull the top of the glass toward the dock while the lower edge follows the hand.
+/// Keep the pointer target independent so resistance never feeds back into the drag.
+pub fn lyrics_pull(st: &State, ctx: Ctx, r: Rect) -> (Rect, f32) {
+    let lo = corner(st, ctx, Corner::TopLeft, (0.0, 0.0));
+    let hi = corner(st, ctx, Corner::BottomRight, (0.0, 0.0));
+    let gap = (r.y - lo.y).max(0.0);
+    let t = (1.0 - gap / 96.0).max(0.0);
+    let pull = t * t * (3.0 - 2.0 * t);
+    let dx = ((lo.x + hi.x) * 0.5 - r.cx()).clamp(-84.0, 84.0) * pull;
+    let lift = gap * 0.52 * pull;
+    (rect(r.x + dx + lift * 0.2, r.y - lift, r.w - lift * 0.4, r.h + lift), pull)
 }
 
 /// Only snap on release. The pointer stays in control right up to the edge.
@@ -473,6 +490,15 @@ mod tests {
         ctx.w = 1024.0;
         assert_eq!(lyrics(&st, ctx).cx(), 512.0);
         assert!(!dock_lyrics(&st, ctx, expanded.offset(0.0, 48.0)));
+        st.lyrics_drag = Some((480, expanded.y as i32 + 36));
+        let free = lyrics(&st, ctx);
+        let (pulled, amount) = lyrics_pull(&st, ctx, free);
+        assert!(amount > 0.0 && amount < 1.0);
+        assert!(pulled.y < free.y && pulled.cx() > free.cx());
+        assert!((pulled.bottom() - free.bottom()).abs() < 0.01);
+        let far = free.offset(0.0, 100.0);
+        assert_eq!(lyrics_pull(&st, ctx, far), (far, 0.0));
+        assert!(!dock_lyrics(&st, ctx, free));
     }
     #[test]
     fn popovers_clear_the_bar_on_every_edge() {
