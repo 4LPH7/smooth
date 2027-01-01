@@ -34,6 +34,8 @@ pub enum What {
     Home,
     /// The music card of Home on its own.
     Player,
+    /// Live lyrics pinned independently of the bar and open panels.
+    Lyrics,
     /// The whole month, which the clock can open.
     Calendar,
     Start,
@@ -664,6 +666,8 @@ pub struct State {
     pub wanted: RefCell<HashSet<String>>,
 
     pub track: Option<os::media::Track>,
+    /// Fraction held under the pointer until the single seek on release.
+    pub seeking: Option<f32>,
     /// Since when it has been silent.
     pub silent: Option<Instant>,
     pub players: Vec<os::media::Player>,
@@ -904,6 +908,7 @@ impl State {
             icons: Default::default(),
             wanted: Default::default(),
             track: None,
+            seeking: None,
             silent: None,
             players: vec![],
             cover: None,
@@ -1327,6 +1332,15 @@ impl State {
     pub fn hush(&mut self) {
         (self.volume_until, self.light, self.hint, self.keyboard_until) = (None, None, None, None);
     }
+    /// The selected time stays put even as the media session reports fresh positions.
+    pub fn playhead(&self, track: &os::media::Track) -> f64 {
+        self.seeking.map_or_else(|| track.now(), |v| track.duration * v as f64)
+    }
+
+    pub fn glide_progress(&self, track: &os::media::Track) -> bool {
+        self.moves() && !self.saving() && self.seeking.is_none() && track.playing && track.duration > 0.0 && track.duration <= 86_400.0
+    }
+
     /// The music, if the pill is to show it.
     pub fn music(&self) -> Option<&os::media::Track> {
         self.track.as_ref().filter(|t| self.heard(t))
@@ -1334,18 +1348,40 @@ impl State {
     fn heard(&self, t: &os::media::Track) -> bool {
         self.cfg.pill.music && !self.cfg.pill.quiet.contains(&t.app)
     }
+    /// The primary bar, or the first enabled bar when the primary is off.
+    pub fn lyrics_widget(&self, monitor: isize) -> bool {
+        self.main == monitor && self.cfg.pill.lyrics && self.cfg.pill.lyrics_pinned && self.music().is_some()
+    }
     /// The number of the line that is being sung.
     pub fn line(&self) -> Option<usize> {
-        lyrics::line_at(self.lyrics.as_ref()?, self.music()?.now())
+        lyrics::line_at(self.lyrics.as_ref()?, self.playhead(self.music()?))
+    }
+    /// Only wake for a line the playhead can actually reach.
+    pub fn next_line_ms(&self) -> Option<u64> {
+        let track = self.music()?;
+        if !track.playing || self.seeking.is_some() {
+            return None;
+        }
+        let now = track.now();
+        let lines = self.lyrics.as_ref()?;
+        let next = lines.get(lines.partition_point(|l| l.at <= now))?;
+        (next.at <= track.duration).then_some(((next.at - now) * 1000.0) as u64 + 5)
     }
     /// Is this a screen that tells about what is new?
     pub fn tells(&self, monitor: isize) -> bool {
         self.told_on.is_none_or(|m| m == monitor)
     }
+    /// Keep inline lyrics readable without changing the user's chosen notification corner.
+    pub fn alert_corner(&self) -> Corner {
+        match self.cfg.alerts.card {
+            Corner::Off if self.timer.is_none() && crate::views::singing(self) => Corner::TopRight,
+            corner => corner,
+        }
+    }
     /// The corner of that screen that has a card for the newest notification now.
     pub fn card(&self, monitor: isize) -> Option<Corner> {
         let there = self.tells(monitor) && self.toast.as_ref().is_some_and(|t| t.until > Instant::now());
-        Some(self.cfg.alerts.card).filter(|c| there && *c != Corner::Off)
+        there.then(|| self.alert_corner()).filter(|c| *c != Corner::Off)
     }
     /// What the pill of that screen shows.
     pub fn pill(&self, monitor: isize) -> Pill {
@@ -1365,7 +1401,7 @@ impl State {
     /// What it shows when that moment is over.
     pub fn pill_below(&self, monitor: isize) -> Pill {
         let now = Instant::now();
-        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now && self.tells(monitor) && self.cfg.alerts.card == Corner::Off);
+        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now && self.tells(monitor) && self.alert_corner() == Corner::Off);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if shot.is_some() && shot > toast {
             // Of these two whichever came last.
@@ -1717,6 +1753,35 @@ pub mod tests {
         assert!(st.pill(1) == Pill::Idle && st.card(1) == Some(Corner::TopRight));
         st.told_on = Some(2);
         assert_eq!([st.card(1), st.card(2)], [None, Some(Corner::TopRight)]);
+    }
+    #[test]
+    fn lyrics_keep_their_place_and_stop_ticking_on_pause_or_seek() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.main = 2;
+        st.cfg.pill.lyrics = true;
+        st.track = Some(track("player", true));
+        st.lyrics = Some([0.0, 50.0, 201.0].map(|at| Line { at, text: "Lyric".into() }).into());
+        let note = os::notify::Note { id: 1, app: "a".into(), aumid: String::new(), title: "b".into(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false };
+        st.toast = Some(Toast { note, until: Instant::now() + Duration::from_secs(60), to: To::Sender });
+        assert_eq!((st.pill(2), st.card(2)), (Pill::Media, Some(Corner::TopRight)));
+        assert!(st.next_line_ms().is_some());
+        st.cfg.alerts.card = Corner::BottomLeft;
+        assert_eq!(st.card(2), Some(Corner::BottomLeft));
+        st.cfg.alerts.card = Corner::Off;
+        st.cfg.pill.lyrics_pinned = true;
+        assert!(!st.lyrics_widget(1) && st.lyrics_widget(2));
+        assert_eq!((st.pill(2), st.card(2)), (Pill::Toast, None));
+        st.seeking = Some(0.5);
+        assert_eq!((st.line(), st.next_line_ms()), (Some(1), None));
+        st.seeking = None;
+        st.track.as_mut().unwrap().playing = false;
+        assert!(st.lyrics_widget(2) && st.next_line_ms().is_none());
+        st.track.as_mut().unwrap().playing = true;
+        st.track.as_mut().unwrap().position = 100.0;
+        assert_eq!(st.next_line_ms(), None, "a line after the end of the track cannot be reached");
+        st.cfg.pill.lyrics_pinned = false;
+        st.toast.as_mut().unwrap().until = Instant::now();
+        assert_eq!((st.pill(2), st.card(2)), (Pill::Media, None));
     }
     pub fn track(app: &str, playing: bool) -> os::media::Track {
         let (title, artist) = ("Northern Lights".into(), "The Quiet Hours".into());

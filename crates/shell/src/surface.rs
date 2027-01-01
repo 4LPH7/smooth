@@ -482,6 +482,7 @@ pub struct Page {
     focus: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
+    playback: Option<(crate::ui::Playback, ShapeVisual)>,
     marquee: Option<(Rect, String, Marquee)>,
     verse: Option<(Rect, String, Verse)>,
     sprites: HashMap<String, Live>,
@@ -523,6 +524,7 @@ impl Page {
             focus: None,
             caret: None,
             wave: None,
+            playback: None,
             marquee: None,
             verse: None,
             sprites: HashMap::new(),
@@ -638,6 +640,7 @@ impl Page {
         self.chrome.paint_band(at.w, at.h, k, band, |p| {
             let mut ui = Ui::new(p, cx.st, cx.ctx);
             ui.animate_segments = matches!(w, What::Home | What::Clips) && !cx.motion.reduced;
+            ui.animate_progress = true;
             views::draw(&mut ui, w);
             out = ui.done();
         })?;
@@ -694,6 +697,18 @@ impl Page {
                 if let Some(f) = self.ring.take() {
                     self.drop_part(&f.visual);
                 }
+            }
+        }
+        let playback = self.out.playback.map(|p| crate::ui::Playback { rail: px(p.rail, k), ..p });
+        if self.playback.as_ref().map(|(p, _)| *p) != playback {
+            if let Some((_, old)) = self.playback.take() {
+                self.drop_part(&old);
+            }
+            if let (Some(p), Some(t)) = (playback, &cx.st.track) {
+                let now = t.now();
+                let visual = smooth_compose::parts::playback(cx.gfx, p.rail, p.tint, p.handle, (now / t.duration) as f32, Duration::from_secs_f64(t.duration - now))?;
+                kids.InsertAtTop(&visual)?;
+                self.playback = Some((p, visual));
             }
         }
         match self.out.wave {

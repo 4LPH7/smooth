@@ -456,6 +456,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Quick(Quick::Vpn)
         }
         "sound" => What::Quick(Quick::Sound),
+        "lyrics-widget" => {
+            sing(st);
+            st.cfg.pill.lyrics_pinned = true;
+            What::Lyrics
+        }
         "player-lyrics" => {
             sing(st);
             st.tab = Tab::Lyrics;

@@ -69,6 +69,8 @@ pub enum Grab {
     Beside,
     /// The settings, taken where there is nothing to click: where the pointer was, and how far from the middle they were.
     Sheet((f32, f32), (f32, f32)),
+    /// Pointer offset from the upper left of the pinned lyrics.
+    Lyrics(f32, f32),
 }
 
 /// Where something from another program can go when it rests on something of the bar.
@@ -291,6 +293,10 @@ impl App {
             Grab::Island(i, grip) => self.drag_island(n, *i, at - grip),
             Grab::Window | Grab::Beside => {}
             Grab::Tray => self.drag_tray(),
+            Grab::Lyrics(dx, dy) => {
+                self.st.cfg.pill.lyrics_at = Some(((x - dx).round() as i32, (y - dy).round() as i32));
+                self.screens[n].move_lyrics(&self.st, self.motion);
+            }
             Grab::Sheet(from, was) => {
                 let by = (was.0 + x - from.0, was.1 + y - from.1);
                 self.st.settings_at = self.screens[n].move_settings(&self.st, self.motion, by);
@@ -739,6 +745,12 @@ impl App {
             return self.scroll_to(n, slot, y - d);
         }
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
+            if slot == Slot::Lyrics && button == Button::Left {
+                let r = crate::layout::lyrics(&self.st, self.screens[n].ctx);
+                win::capture(Some(h));
+                self.grab = Grab::Lyrics(x - r.x, y - r.y);
+                return;
+            }
             if slot == Slot::Sheet && button == Button::Left && matches!(self.screens[n].surface(Slot::Sheet).map(|s| &s.what), Some(What::Settings(_))) {
                 self.resume_tray_input(h);
                 self.set_field(None);
@@ -836,7 +848,7 @@ impl App {
     fn release(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         // A fast drag can arrive as a press and a release without an intervening move.
-        if matches!(self.grab, Grab::Window | Grab::Tray | Grab::Start { .. } | Grab::Press { pin: Some(_), button: Button::Left, .. }) {
+        if matches!(self.grab, Grab::Window | Grab::Tray | Grab::Lyrics(..) | Grab::Start { .. } | Grab::Press { pin: Some(_), button: Button::Left, .. }) {
             self.moved(h, sx, sy);
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
@@ -895,7 +907,13 @@ impl App {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
             }
-            Grab::Slide(s, ..) => self.slide_end(&s),
+            Grab::Slide(s, r, thick) => {
+                // A quick flick may have no intervening move event.
+                if matches!(s, Slide::Seek) {
+                    self.slide(&s, r, thick, x);
+                }
+                self.slide_end(&s);
+            }
             Grab::App(id, _) => self.drop_app(n, &id),
             Grab::Start { win, .. } => {
                 self.cancel(Tick::StartGroup);
@@ -911,6 +929,7 @@ impl App {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Lyrics(..) => self.save_lyrics_position(),
             Grab::Window => self.drop_window(),
             Grab::Tray => self.drop_tray(false),
             _ => {}
@@ -920,6 +939,16 @@ impl App {
             self.point(n, Some((x, y)));
         }
     }
+    fn save_lyrics_position(&mut self) {
+        if let Some(s) = self.screens.iter().find(|s| s.surface(Slot::Lyrics).is_some()) {
+            let r = crate::layout::lyrics(&self.st, s.ctx);
+            self.st.cfg.pill.lyrics_at = Some((r.x.round() as i32, r.y.round() as i32));
+            self.unsaved.config = true;
+            self.after(Tick::Save, 400);
+            self.dirty |= topic::VIEW;
+        }
+    }
+
     /// The button was released where we could not see it.
     pub fn let_go(&mut self) {
         match std::mem::replace(&mut self.grab, Grab::None) {
@@ -952,6 +981,7 @@ impl App {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Lyrics(..) => self.save_lyrics_position(),
             Grab::Tray => self.drop_tray(true),
             Grab::Text(..) | Grab::Sheet(..) | Grab::Scroll(..) | Grab::Rim(..) | Grab::Beside => {}
         }
@@ -992,8 +1022,8 @@ impl App {
                 self.dirty |= topic::SOUND;
             }
             Slide::Seek => {
-                if let Some(t) = &mut self.st.track {
-                    (t.position, t.at) = (t.duration * v as f64, Instant::now());
+                if (0.0..=1.0).contains(&v) && self.st.track.as_ref().is_some_and(|t| t.can_seek && t.duration > 0.0) && self.st.seeking != Some(v) {
+                    self.st.seeking = Some(v);
                     self.dirty |= topic::MEDIA;
                 }
             }
@@ -1012,9 +1042,12 @@ impl App {
         }
     }
     fn slide_end(&mut self, s: &Slide) {
-        match (s, &self.st.track) {
+        match (s, &mut self.st.track) {
             // A song is moved once, when the finger lifts.
             (Slide::Seek, Some(t)) => {
+                let Some(v) = self.st.seeking.take() else { return };
+                (t.position, t.at) = (t.duration * v as f64, Instant::now());
+                self.dirty |= topic::MEDIA;
                 let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
             }
             // And so are the windows that end above the bar.
@@ -1799,6 +1832,10 @@ impl App {
         let Some((w, slot, p)) = self.focus else { return false };
         let Some(n) = self.index(w) else { return false };
         let Some((Act::Slide(s), v)) = self.screens[n].spot(slot, p).map(|(s, _)| (s.act.clone(), s.value)) else { return false };
+        let v = match (&s, &self.st.track) {
+            (Slide::Seek, Some(t)) if t.duration > 0.0 => (self.st.playhead(t) / t.duration) as f32,
+            _ => v,
+        };
         self.slide_to(&s, (v + if self.leftward(&s) { -by } else { by }).clamp(0.0, 1.0));
         self.slide_end(&s);
         true
@@ -2277,6 +2314,7 @@ impl App {
             let under = match (on, spot) {
                 (Some((slot, _)), _) if self.pull(n, slot, at, Pull::Stop) => Under::Moving,
                 (_, Some((true, _))) => Under::Slider,
+                (Some((Slot::Lyrics, None)), _) => Under::Widget,
                 // Windows only drags out of our windows what a mouse holds.
                 (Some((slot, _)), Some((_, false)) | None) if self.is_island(n, slot) => [Under::Bar, Under::Column][self.screens[n].edge.upright() as usize],
                 _ => Under::Page,

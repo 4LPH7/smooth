@@ -142,6 +142,38 @@ impl Frame {
     }
 }
 
+/// One linear animation for the remaining song. The rail and its handle share the same clock.
+pub fn playback(gfx: &Gfx, rail: Rect, tint: Color, handle: Option<Color>, fraction: f32, left: Duration) -> Result<ShapeVisual> {
+    let c = &gfx.compositor;
+    let visual = c.CreateShapeVisual()?;
+    let pad = if handle.is_some() { rail.h } else { 0.0 };
+    visual.SetSize(v2(rail.w + 2.0 * pad, rail.h + 2.0 * pad))?;
+    visual.SetOffset(v3(rail.x - pad, rail.y - pad))?;
+    let grow = c.CreateScalarKeyFrameAnimation()?;
+    grow.InsertKeyFrame(0.0, rail.w * fraction)?;
+    grow.InsertKeyFrameWithEasingFunction(1.0, rail.w, &c.CreateLinearEasingFunction()?)?;
+    grow.SetDuration(span(left.max(Duration::from_millis(1))))?;
+    let fill = c.CreateRoundedRectangleGeometry()?;
+    fill.SetOffset(v2(pad, pad))?;
+    fill.SetSize(v2(rail.w, rail.h))?;
+    fill.SetCornerRadius(v2(rail.h * 0.5, rail.h * 0.5))?;
+    fill.StartAnimation(h!("Size.X"), &grow)?;
+    let shape = c.CreateSpriteShapeWithGeometry(&fill)?;
+    shape.SetFillBrush(&c.CreateColorBrushWithColor(ui_color(tint))?)?;
+    visual.Shapes()?.Append(&shape)?;
+    if let Some(col) = handle {
+        let dot = c.CreateEllipseGeometry()?;
+        dot.SetRadius(v2(pad, pad))?;
+        dot.SetCenter(v2(rail.w, pad + rail.h * 0.5))?;
+        dot.StartAnimation(h!("Center.X"), &grow)?;
+        let shape = c.CreateSpriteShapeWithGeometry(&dot)?;
+        shape.SetOffset(v2(pad, 0.0))?;
+        shape.SetFillBrush(&c.CreateColorBrushWithColor(ui_color(col))?)?;
+        visual.Shapes()?.Append(&shape)?;
+    }
+    Ok(visual)
+}
+
 /// Bars that dance to the music.
 pub struct Wave {
     pub visual: ShapeVisual,

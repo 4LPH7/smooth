@@ -80,6 +80,22 @@ fn overlaps(a: Rect, b: Rect) -> bool {
     a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
 }
 
+/// Keep the preferred corner unless it would cover the pinned lyrics.
+fn note_rect(st: &State, ctx: Ctx, corner: Corner, size: (f32, f32), lyrics: Option<Rect>) -> Rect {
+    let place = |c| layout::corner(st, ctx, c, size);
+    let preferred = place(corner);
+    let Some(lyrics) = lyrics.filter(|r| overlaps(preferred, *r)) else { return preferred };
+    use Corner::*;
+    let other = match corner {
+        TopLeft => [TopRight, BottomLeft, BottomRight],
+        TopRight => [TopLeft, BottomRight, BottomLeft],
+        BottomLeft => [BottomRight, TopLeft, TopRight],
+        BottomRight => [BottomLeft, TopRight, TopLeft],
+        Off => return preferred,
+    };
+    other.into_iter().map(place).find(|r| !overlaps(*r, lyrics)).unwrap_or(preferred)
+}
+
 /// Default source for shortcuts. A bar click supplies its exact button.
 pub fn panel_owner(w: &What) -> Option<Island> {
     match w {
@@ -118,7 +134,7 @@ pub fn place_of(st: &State, sh: &Shared, ctx: Ctx, p: &Panel, apps: Option<Rect>
         w if in_the_middle(w) => layout::middle(ctx, s),
         w if centred(st, w) => views::start::middle(st, ctx, s),
         What::StartFolder(_) => p.from.center(s.0, s.1),
-        What::Note => p.from,
+        What::Note | What::Lyrics => p.from,
         What::Menu(_) => layout::at(st, ctx, p.from.x, p.from.y, s),
         // Magnified apps reach above the bar.
         What::Tip(_) => layout::above(st, ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
@@ -210,6 +226,7 @@ pub enum Slot {
     SubMenu,
     Menu,
     Note,
+    Lyrics,
     Sheet,
     Pop,
     Bar(Island),
@@ -330,6 +347,7 @@ pub struct Overlay {
     sheet: Option<Surface>,
     menu: Option<Surface>,
     note: Option<Surface>,
+    lyrics: Option<Surface>,
     sub: Option<Surface>,
     tip: Option<Surface>,
     /// The picture under the pointer, and the outline and the shade of the place the window goes to.
@@ -426,6 +444,7 @@ impl Overlay {
             sheet: None,
             menu: None,
             note: None,
+            lyrics: None,
             sub: None,
             tip: None,
             cargo: None,
@@ -523,7 +542,12 @@ impl Overlay {
         self.feel(st)?;
         let mut done = Ok(());
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
-        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.sub, &mut self.note, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
+        for s in self
+            .bar
+            .iter_mut()
+            .map(|b| &mut b.1)
+            .chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.sub, &mut self.note, &mut self.lyrics, &mut self.tip, &mut self.cargo].into_iter().flatten())
+        {
             // As in `refresh`, one that fails does not keep the others from it.
             done = done.and(s.redo(&cx, &self.style));
         }
@@ -637,7 +661,7 @@ impl Overlay {
     fn trace(&mut self, st: &State, motion: Motion) -> Result<()> {
         let (wanted, time) = (st.cfg.bar.line && !self.kept_off, motion.popover());
         if self.side == Side::Gone {
-            if !wanted {
+            if !wanted && !self.shows_lyrics(st) {
                 self.hide_at = self.hide_at.or((!self.out).then(|| Instant::now() + time));
             } else if self.out {
                 self.wake();
@@ -699,7 +723,11 @@ impl Overlay {
         let monitor = self.m.id;
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == monitor);
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
-        let card = self.card(st).map(|c| Panel { what: What::Note, monitor: self.m.id, from: layout::corner(st, self.ctx, c, views::size(st, &sh, self.ctx, &What::Note)) });
+        let lyrics = self.shows_lyrics(st).then(|| Panel { what: What::Lyrics, monitor, from: layout::lyrics(st, self.ctx) });
+        let card = self.card(st).map(|corner| {
+            let size = views::size(st, &sh, self.ctx, &What::Note);
+            Panel { what: What::Note, monitor, from: note_rect(st, self.ctx, corner, size, lyrics.as_ref().map(|p| p.from)) }
+        });
         // On a screen where its island is left out, a panel floats.
         let owner = |w: &What| grows_from(st, w).filter(|o| st.islands_on(self.m.id).any(|i| i == *o));
         let grown = panel.as_ref().and_then(|p| Some((owner(&p.what)?, views::size(st, &sh, self.ctx, &p.what))));
@@ -868,12 +896,14 @@ impl Overlay {
         let popover = floating(&panel, false);
         let grows = if popover.as_ref().is_some_and(|p| centred(st, &p.what)) { (0.5, 0.5) } else { grow };
         let parent = menu.as_ref().map(rect_of);
+        let below_lyrics = self.note.as_ref().filter(|_| lyrics.is_some() && self.lyrics.is_none()).map(|s| s.glass.root.clone());
         let slots = [
             (&mut self.pop, popover, grows),
             (&mut self.sheet, sheet, if at_bar { grow } else { (0.5, 0.5) }),
             // It opens to where one reads on.
             (&mut self.menu, menu, (st.rtl as u8 as f32, 0.0)),
             (&mut self.sub, mine(&shown.sub), (0., 0.)),
+            (&mut self.lyrics, lyrics, (0.5, 0.5)),
             (&mut self.note, card, (0.5, 0.5)),
             (&mut self.tip, tip, grow),
         ];
@@ -928,10 +958,10 @@ impl Overlay {
                         };
                         // A notification must not cover what somebody has opened.
                         let all = self.panels.Children()?;
-                        if p.what == What::Note {
-                            all.InsertAtBottom(&s.glass.root)?
-                        } else {
-                            all.InsertAtTop(&s.glass.root)?
+                        match (&p.what, &below_lyrics) {
+                            (What::Lyrics, Some(below)) => all.InsertAbove(&s.glass.root, below)?,
+                            (What::Note | What::Lyrics, _) => all.InsertAtBottom(&s.glass.root)?,
+                            _ => all.InsertAtTop(&s.glass.root)?,
                         }
                         Ok(s)
                     };
@@ -997,6 +1027,25 @@ impl Overlay {
             self.mask(st);
         }
         by
+    }
+
+    pub fn shows_lyrics(&self, st: &State) -> bool {
+        !self.kept_off && st.lyrics_widget(self.m.id)
+    }
+
+    /// During a drag move the existing glass and input region without repainting its text.
+    pub fn move_lyrics(&mut self, st: &State, motion: Motion) {
+        let r = layout::lyrics(st, self.ctx);
+        let Some(s) = self.lyrics.as_mut().filter(|s| s.rect != r) else { return };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let _ = s.update(&cx, &What::Lyrics, r, 0, None);
+        if let (Some(corner), Some(note)) = (st.card(self.m.id), self.note.as_mut()) {
+            let to = note_rect(st, self.ctx, corner, (note.rect.w, note.rect.h), Some(r));
+            if to != note.rect {
+                let _ = note.update(&cx, &What::Note, to, 0, None);
+            }
+        }
+        self.mask(st);
     }
 
     /// The corner of this screen that a notification shows in now, if it has a card.
@@ -1099,7 +1148,7 @@ impl Overlay {
     }
     /// After the screen was off: nothing may be left halfway.
     pub fn settle(&self) {
-        for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.sub, &self.note, &self.tip, &self.cargo].into_iter().flatten()) {
+        for s in self.bar.iter().map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu, &self.sub, &self.note, &self.lyrics, &self.tip, &self.cargo].into_iter().flatten()) {
             let _ = s.glass.settle();
         }
     }
@@ -1171,7 +1220,7 @@ impl Overlay {
             let r = px(r, k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
         }
-        for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.note, &self.menu, &self.sub].into_iter().flatten()) {
+        for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.note, &self.lyrics, &self.menu, &self.sub].into_iter().flatten()) {
             let r = px(s.rect, k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(st, &s.what, (s.rect.w, s.rect.h)) * k) as i32));
         }
@@ -1215,7 +1264,9 @@ impl Overlay {
                 out.push(Slot::Bar(*i));
             }
         }
-        for (slot, s) in [(Slot::Pop, &mut self.pop), (Slot::Sheet, &mut self.sheet), (Slot::SubMenu, &mut self.sub), (Slot::Menu, &mut self.menu), (Slot::Note, &mut self.note)] {
+        for (slot, s) in
+            [(Slot::Pop, &mut self.pop), (Slot::Sheet, &mut self.sheet), (Slot::SubMenu, &mut self.sub), (Slot::Menu, &mut self.menu), (Slot::Lyrics, &mut self.lyrics), (Slot::Note, &mut self.note)]
+        {
             if let Some(s) = s {
                 if std::mem::take(&mut s.swapped) {
                     out.push(slot);
@@ -1232,6 +1283,7 @@ impl Overlay {
             Slot::SubMenu => self.sub.as_ref(),
             Slot::Menu => self.menu.as_ref(),
             Slot::Note => self.note.as_ref(),
+            Slot::Lyrics => self.lyrics.as_ref(),
             Slot::Sheet => self.sheet.as_ref(),
             Slot::Pop => self.pop.as_ref(),
             Slot::Bar(i) => self.bar.iter().find(|b| b.0 == i).map(|b| &b.1),
@@ -1244,6 +1296,7 @@ impl Overlay {
             Slot::SubMenu => self.sub.as_mut(),
             Slot::Menu => self.menu.as_mut(),
             Slot::Note => self.note.as_mut(),
+            Slot::Lyrics => self.lyrics.as_mut(),
             Slot::Sheet => self.sheet.as_mut(),
             Slot::Pop => self.pop.as_mut(),
             Slot::Bar(i) => self.bar.iter_mut().find(|b| b.0 == i).map(|b| &mut b.1),
@@ -1276,7 +1329,7 @@ impl Overlay {
     }
     /// What is at a point, from the top layer down.
     pub fn hit(&self, st: &State, x: f32, y: f32) -> Option<(Slot, Option<Place>)> {
-        let floating = [Slot::SubMenu, Slot::Menu, Slot::Sheet, Slot::Pop, Slot::Note].into_iter().filter_map(|s| Some((s, self.surface(s)?)));
+        let floating = [Slot::SubMenu, Slot::Menu, Slot::Sheet, Slot::Pop, Slot::Lyrics, Slot::Note].into_iter().filter_map(|s| Some((s, self.surface(s)?)));
         // An open panel covers its neighbours.
         let bars = self.bar.iter().filter(|(i, _)| self.side.shows(*i));
         let open = bars.clone().filter(|(_, f)| !matches!(f.what, What::Island(_)));
@@ -1399,7 +1452,7 @@ impl Overlay {
         let time = self.carry(st, motion, from, |i| Some(side.shows(i)).filter(|on| *on != was.shows(i)));
         if side == Side::Gone {
             // Gone from the screen altogether, so the system can hand it to the video or the game.
-            self.hide_at = Some(Instant::now() + time + Duration::from_millis(60));
+            self.hide_at = (!self.shows_lyrics(st)).then(|| Instant::now() + time + Duration::from_millis(60));
             if !self.kept_off {
                 self.lift_up(self.input);
             }
@@ -1580,7 +1633,7 @@ impl Overlay {
             || self.shot_flight.is_some()
             || self.held.is_some()
             || self.target.iter().flatten().any(|f| f.at().is_some());
-        let furthest = self.bar.iter().map(|b| self.seat(b.1.rect).far()).fold(self.depth, f32::max);
+        let furthest = self.bar.iter().map(|b| &b.1).chain(&self.lyrics).map(|s| self.seat(s.rect).far()).fold(self.depth, f32::max);
         let rest = (!open).then(|| ((furthest + REACH) * self.scale).ceil() as i32);
         let full = if self.edge.upright() { self.m.w } else { self.m.h };
         let mut left = self.bar.iter().map(|b| b.1.glass.left(now)).max().unwrap_or_default();
@@ -1615,7 +1668,12 @@ impl Overlay {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         };
-        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.sub, &mut self.note, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
+        for s in self
+            .bar
+            .iter_mut()
+            .map(|b| &mut b.1)
+            .chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.sub, &mut self.note, &mut self.lyrics, &mut self.tip, &mut self.cargo].into_iter().flatten())
+        {
             soon(s.tick(now));
         }
         soon(self.band.as_ref().and_then(|b| b.tick(now).ok().flatten()));
@@ -1739,6 +1797,19 @@ mod tests {
         assert!(!overlaps(panel.offset(0., -8.), bar));
         assert!(overlaps(panel.offset(0., 1.), bar));
         assert!(!overlaps(panel.offset(210., 10.), bar));
+    }
+    #[test]
+    fn a_notification_only_moves_when_pinned_lyrics_occupy_its_corner() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let st = State::new(Default::default(), look);
+        let ctx = Ctx { monitor: 0, apps: 0, w: 1200.0, h: 800.0 };
+        let size = (300.0, 96.0);
+        let place = |lyrics| note_rect(&st, ctx, Corner::TopRight, size, lyrics);
+        let preferred = layout::corner(&st, ctx, Corner::TopRight, size);
+        assert_eq!(place(None), preferred);
+        assert_eq!(place(Some(rect(10.0, 500.0, 380.0, 80.0))), preferred);
+        assert_eq!(place(Some(preferred)), layout::corner(&st, ctx, Corner::TopLeft, size));
+        assert!(!overlaps(place(Some(rect(0., 0., ctx.w, 120.))), rect(0., 0., ctx.w, 120.)));
     }
     #[test]
     fn an_icon_has_a_place_on_the_desktop() {

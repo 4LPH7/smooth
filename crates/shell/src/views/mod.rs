@@ -62,6 +62,7 @@ pub fn title(st: &State, w: &What) -> String {
     match w {
         What::Home => tr("Home").into(),
         What::Player => tr("Music").into(),
+        What::Lyrics => st.line().and_then(|i| st.lyrics.as_ref()?.get(i)).filter(|l| !l.text.is_empty()).map_or_else(|| tr("Lyrics").into(), |l| l.text.clone()),
         What::StartFolder(_) => st.start_folder().map_or_else(|| tr("Folder").into(), |f| f.name.clone()),
         What::Calendar => tr("Calendar").into(),
         What::Start => tr("Start").into(),
@@ -111,6 +112,7 @@ pub fn topics(w: &What) -> u32 {
         What::Widget(_) => VIEW,
         What::Home => MEDIA | SOUND | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE | TAB,
         What::Player => MEDIA | SOUND | ICONS | VIEW,
+        What::Lyrics => MEDIA | ICONS,
         What::Start | What::StartFolder(_) => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Calendar => AGENDA | CLOCK | EDIT | VIEW,
         What::Code => PILL | VIEW,
@@ -251,6 +253,10 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Island(i) => bar::size(st, sh, ctx, *i),
         What::Home => home::size(st, ctx),
         What::Player => home::player_size(st),
+        What::Lyrics => {
+            let r = crate::layout::lyrics(st, ctx);
+            (r.w, r.h)
+        }
         What::Calendar => home::month_size(st, ctx),
         What::Start => start::size(st, ctx),
         What::StartFolder(_) => start::folder_size(st, ctx),
@@ -286,7 +292,7 @@ pub fn radius(st: &State, what: &What, (w, h): (f32, f32)) -> f32 {
         What::Menu(_) | What::Widget(smooth_core::config::Island::Tray) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
-        What::Widget(_) | What::Weather | What::Calendar | What::Windows(_) | What::Note => 24.0,
+        What::Widget(_) | What::Weather | What::Calendar | What::Windows(_) | What::Note | What::Lyrics => 24.0,
         _ => 28.0,
     };
     round * st.cfg.look.corners / 100.0
@@ -297,6 +303,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Island(i) => bar::draw(ui, *i),
         What::Home => home::draw(ui),
         What::Player => home::draw_player(ui),
+        What::Lyrics => bar::lyrics_widget(ui),
         What::Calendar => home::month(ui),
         What::Start => start::draw(ui),
         What::StartFolder(_) => start::folder(ui),

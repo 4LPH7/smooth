@@ -333,6 +333,9 @@ fn media(ui: &mut Ui, r: Rect) {
     }
     if has_lyrics(st) {
         let on = tab(st) == Some(Tab::Lyrics);
+        let (icon, label, act) = super::bar::lyrics_pin(st);
+        let pin = top.cut_right(32.0);
+        ui.icon_button(rect(pin.x, pin.y - 3.0, 28.0, 28.0), icon, label, act).role = Role::Toggle(st.cfg.pill.lyrics_pinned);
         let b = top.cut_right(34.0);
         let b = rect(b.x, b.y - 3.0, 28.0, 28.0);
         if on {
@@ -351,7 +354,7 @@ fn media(ui: &mut Ui, r: Rect) {
         s.detail = t.title.clone();
     }
     let mut keys = a.cut_bottom(32.0);
-    let now = t.now();
+    let now = st.playhead(t);
     if t.duration > 0.0 {
         // A song runs from left to right in every language.
         let mut ends = [now, t.duration].map(|s| countdown(s as i64));

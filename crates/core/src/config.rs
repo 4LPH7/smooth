@@ -908,6 +908,10 @@ pub struct PillCfg {
     pub player: bool,
     /// The words of the song, line by line. They come from the internet.
     pub lyrics: bool,
+    /// Show synced lyrics on their own, leaving the music controls on the bar.
+    pub lyrics_pinned: bool,
+    /// Desktop position in logical pixels, clamped to the display when drawn.
+    pub lyrics_at: Option<(i32, i32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1229,7 +1233,20 @@ impl Default for Status {
 }
 impl Default for PillCfg {
     fn default() -> Self {
-        Self { at_rest: AtRest::Greeting, words: String::new(), brightness: true, changes: false, music: true, quiet: vec![], keys: true, progress: false, player: false, lyrics: false }
+        Self {
+            at_rest: AtRest::Greeting,
+            words: String::new(),
+            brightness: true,
+            changes: false,
+            music: true,
+            quiet: vec![],
+            keys: true,
+            progress: false,
+            player: false,
+            lyrics: false,
+            lyrics_pinned: false,
+            lyrics_at: None,
+        }
     }
 }
 impl Default for Home {

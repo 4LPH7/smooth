@@ -863,7 +863,7 @@ impl App {
         let sings = self.sings();
         if sings && !self.sings {
             self.later(Tick::Line, 0);
-        } else if let Some(ms) = self.next_line().filter(|_| sings) {
+        } else if let Some(ms) = sings.then(|| self.st.next_line_ms()).flatten() {
             self.later(Tick::Line, ms);
         } else {
             self.cancel(Tick::Line);
@@ -891,7 +891,7 @@ impl App {
                     ms + 2
                 },
             );
-        } else if (card || self.progress()) && playing {
+        } else if playing && (card || self.progress()) && self.st.track.as_ref().is_some_and(|t| t.now() < t.duration) {
             self.after(Tick::Second, 1000);
         }
         let light = self.tells_brightness();
@@ -966,8 +966,14 @@ impl App {
                 if self.st.timer.as_ref().is_some_and(|t| t.over()) {
                     self.timer_done();
                 }
-                let song = self.progress() || self.music_card();
-                self.dirty |= topic::TIMER | if song { topic::MEDIA } else { 0 };
+                if self.st.timer.is_some() {
+                    self.dirty |= topic::TIMER;
+                }
+                if self.music_card() {
+                    self.dirty |= topic::MEDIA;
+                } else if self.progress() {
+                    self.dirty |= if self.sees_lyrics_widget() { topic::MEDIA } else { topic::PILL };
+                }
             }
             Tick::Stats => {
                 self.looks = self.looks.saturating_add(1);
@@ -1660,6 +1666,19 @@ impl App {
                 self.dirty |= topic::PLAYERS;
             }
             Msg::Track(t) => {
+                // A session change during a drag must never seek the next track.
+                if st.seeking.is_some()
+                    && !st
+                        .track
+                        .as_ref()
+                        .zip(t.as_ref())
+                        .is_some_and(|(old, next)| next.can_seek && (&old.app, old.source, &old.title, &old.artist) == (&next.app, next.source, &next.title, &next.artist))
+                {
+                    st.seeking = None;
+                    self.grab = crate::input::Grab::None;
+                    win::capture(None);
+                    self.dirty |= topic::MEDIA;
+                }
                 if st.between_songs(t.as_ref(), self.shown.panel.is_some() || st.keys.is_some()) {
                     self.next_track = t;
                     self.after(Tick::Song, 350);
@@ -2345,21 +2364,23 @@ impl App {
     }
     fn sings(&self) -> bool {
         let read = self.music_card() && self.st.tab == Tab::Lyrics;
-        let shown = self.sees_music() && crate::views::singing(&self.st);
-        (read || shown) && self.st.music().is_some_and(|t| t.playing)
+        let shown = crate::views::singing(&self.st) && self.sees_music();
+        (read || shown || self.sees_lyrics_widget()) && self.st.music().is_some_and(|t| t.playing)
     }
-    fn next_line(&self) -> Option<u64> {
-        let now = self.st.music()?.now();
-        let next = self.st.lyrics.as_ref()?.iter().find(|l| l.at > now)?;
-        Some(((next.at - now) * 1000.0) as u64 + 5)
+    fn sees_lyrics_widget(&self) -> bool {
+        self.visible && self.st.cfg.pill.lyrics_pinned && self.screens.iter().any(|s| s.shows_lyrics(&self.st))
     }
     /// Can music be seen in the pill of some screen? Next to a game it can, on another one.
     fn sees_music(&self) -> bool {
         self.visible && self.screens.iter().any(|s| s.side.shows(Island::Pill) && self.st.pill(s.m.id) == Pill::Media)
     }
-    /// Whether somebody can see in the pill how far the song is.
+    /// The compositor advances the rail. Only text, accessibility and the static fallback need ticks.
     fn progress(&self) -> bool {
-        self.st.cfg.pill.progress && self.sees_music()
+        let st = &self.st;
+        st.cfg.pill.progress
+            && st.seeking.is_none()
+            && st.track.as_ref().is_some_and(|t| t.playing && t.duration > 0.0 && (!st.glide_progress(t) || st.keys.is_some() || crate::uia::listening()))
+            && (self.sees_music() || self.sees_lyrics_widget())
     }
     /// The screen where the pointer is on music in the pill, and how wide that is. On an upright bar the pill has more to
     /// say than there is room for, whatever it is.
@@ -2745,7 +2766,7 @@ impl App {
                 away,
                 revealed: self.revealed == Some(id),
                 used: called || panel == Some(false) && !shot || panel.is_none() && menu,
-                middle: panel == Some(true) || cargo || s.card(&self.st).is_some() || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
+                middle: panel == Some(true) || cargo || s.card(&self.st).is_some() || s.shows_lyrics(&self.st) || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
                 news: pointed || shot || self.news(id, full),
             });
             if s.side != side {
@@ -2769,7 +2790,7 @@ impl App {
         let song = st.music().is_some() && st.song_until.is_some_and(|t| t > now);
         let typing = st.keyboard_until.is_some_and(|t| t > now);
         let level = [st.volume_until, st.light.map(|l| l.1)].into_iter().flatten().any(|t| t > now);
-        let toast = st.cfg.alerts.card == Corner::Off && st.toast.as_ref().is_some_and(|t| t.until > now);
+        let toast = st.toast.as_ref().is_some_and(|t| t.until > now) && st.alert_corner() == Corner::Off;
         let told = st.tells(monitor) && (code || toast);
         level || (!full || st.cfg.alerts.over_full) && told || !full && (shot || song || typing)
     }

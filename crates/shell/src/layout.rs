@@ -239,6 +239,23 @@ pub fn corner(st: &State, ctx: Ctx, c: Corner, s: (f32, f32)) -> Rect {
     let x = if left { far(Edge::Left) } else { ctx.w - s.0 - far(Edge::Right) };
     rect(x, if top { far(Edge::Top) } else { ctx.h - s.1 - far(Edge::Bottom) }, s.0, s.1)
 }
+/// A moved widget stays reachable after the resolution, scale or bar edge changes.
+pub fn lyrics(st: &State, ctx: Ctx) -> Rect {
+    let lo = corner(st, ctx, Corner::TopLeft, (0.0, 0.0));
+    let hi = corner(st, ctx, Corner::BottomRight, (0.0, 0.0));
+    let w = 424.0_f32.min((hi.x - lo.x).max(1.0));
+    let h = 66.0;
+    // Keep the initial drawing window close to the bar, even when the bar is on the side.
+    let at = match st.cfg.bar.edge {
+        Edge::Left => (lo.x + GAP, (lo.y + hi.y - h) * 0.5),
+        Edge::Right => (hi.x - w - GAP, (lo.y + hi.y - h) * 0.5),
+        Edge::Top => ((lo.x + hi.x - w) * 0.5, lo.y + GAP),
+        Edge::Bottom => ((lo.x + hi.x - w) * 0.5, hi.y - h - GAP),
+    };
+    let (x, y) = st.cfg.pill.lyrics_at.map_or(at, |(x, y)| (x as f32, y as f32));
+    rect(x.round().clamp(lo.x, (hi.x - w).max(lo.x)), y.round().clamp(lo.y, (hi.y - h).max(lo.y)), w, h)
+}
+
 pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
     rect(((ctx.w - s.0) / 2.0).round(), ((ctx.h - s.1) / 2.0 - 12.0).max(MARGIN).round(), s.0, s.1)
 }
@@ -417,6 +434,19 @@ mod tests {
                 for (i, r) in &v {
                     assert!(r.x >= 0.0 && r.right() <= w && r.y >= 0.0 && r.bottom() <= h, "{i:?} {r:?} on {w}x{h}");
                 }
+            }
+        }
+    }
+    #[test]
+    fn lyrics_stay_on_screen_and_clear_the_bar_after_moving() {
+        let (ctx, mut st) = screen(420.0, 540.0);
+        for &edge in Edge::ALL {
+            st.cfg.bar.edge = edge;
+            for pos in [None, Some((-500, -500)), Some((5000, 5000))] {
+                st.cfg.pill.lyrics_at = pos;
+                let r = lyrics(&st, ctx);
+                assert!(on_screen(ctx, r));
+                assert!(edge.seat((ctx.w, ctx.h), r).off >= strip(&st));
             }
         }
     }

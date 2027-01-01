@@ -232,6 +232,15 @@ impl PartialEq for Drawn {
     }
 }
 
+/// The timeline timestamp changes on seek, pause or track updates, not on redraw.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Playback {
+    pub rail: Rect,
+    pub tint: Color,
+    pub handle: Option<Color>,
+    pub at: std::time::Instant,
+}
+
 /// Everything a view declares besides what it paints.
 #[derive(Default, Clone)]
 pub struct Out {
@@ -253,6 +262,7 @@ pub struct Out {
     pub tab_band: Option<(f32, f32)>,
     pub sprites: Vec<Sprite>,
     pub wave: Option<(Rect, Color)>,
+    pub playback: Option<Playback>,
     pub thumbs: Vec<(isize, Rect)>,
     /// Text too long for its place: it scrolls by.
     pub marquee: Option<(Rect, String, TextStyle)>,
@@ -274,6 +284,9 @@ impl Out {
         self.pin_cells.iter_mut().chain(&mut self.leaves).chain(&mut self.caret).chain(&mut self.centre).chain(&mut self.segment).for_each(flip);
         self.body.iter_mut().chain(&mut self.day).chain(&mut self.ring).for_each(|b| flip(&mut b.0));
         self.wave.iter_mut().for_each(|w| flip(&mut w.0));
+        if let Some(p) = &mut self.playback {
+            flip(&mut p.rail);
+        }
         self.marquee.iter_mut().chain(&mut self.verse).for_each(|t| flip(&mut t.0));
     }
 }
@@ -285,6 +298,7 @@ pub struct Ui<'a, 'p> {
     pub out: Out,
     pub ctx: Ctx,
     pub animate_segments: bool,
+    pub animate_progress: bool,
 }
 
 /// What depends on the screen the view is on.
@@ -307,7 +321,7 @@ pub enum Kind {
 impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
         p.mirror(st.rtl);
-        Ui { p, st, c: st.pal, out: Out::default(), ctx, animate_segments: false }
+        Ui { p, st, c: st.pal, out: Out::default(), ctx, animate_segments: false, animate_progress: false }
     }
     /// What the view declared, where it really is on the page. Until then all places count from the side where one begins to
     /// read; whoever paints afterwards means the real ones too.

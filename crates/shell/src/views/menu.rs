@@ -261,6 +261,10 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             if st.update.newer().is_some() {
                 v = vec![i(g::DOWNLOAD, tr("Update Smooth"), Act::Open(What::Update)), None];
             }
+            if matches!(island, Some(smooth_core::config::Island::Pill)) && st.cfg.pill.lyrics && st.music().is_some() {
+                let (icon, label, act) = super::bar::lyrics_pin(st);
+                v.push(i(icon, label, act));
+            }
             if let Some(isl) = island {
                 let tools = smooth_core::sysmenu::island_tools(*isl, &st.cfg.bar.order, st.battery.is_some());
                 if !tools.is_empty() {

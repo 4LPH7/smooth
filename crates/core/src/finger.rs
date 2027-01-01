@@ -20,6 +20,8 @@ pub enum Under {
     Bar,
     /// An upright bar, where they follow it up and down.
     Column,
+    /// An independent widget can move in any direction.
+    Widget,
     Page,
     /// A list that was still on its way. The finger stops it and presses nothing.
     Moving,
@@ -92,7 +94,7 @@ impl Finger {
                 // The list starts to move from here, without a jump.
                 (self.y, self.at) = (y, now);
                 self.doing = match (self.under, dx.abs() > dy.abs()) {
-                    (Under::Slider | Under::Bar, true) | (Under::Column, false) => Doing::Dragging,
+                    (Under::Widget, _) | (Under::Slider | Under::Bar, true) | (Under::Column, false) => Doing::Dragging,
                     (Under::Slider | Under::Page | Under::Moving, false) => Doing::Scrolling,
                     _ => Doing::Spent,
                 };

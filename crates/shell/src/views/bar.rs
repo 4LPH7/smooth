@@ -1186,17 +1186,61 @@ pub fn shot_place(st: &State) -> Option<Rect> {
 const KEY: f32 = 30.0;
 const COVER: f32 = 48.0;
 
+fn music_progress(ui: &mut Ui, t: &smooth_platform::media::Track, rail: Rect, horizontal: bool) {
+    let st = ui.st;
+    let v = (st.playhead(t) / t.duration).clamp(0.0, 1.0) as f32;
+    let tint = music_color(st);
+    let active = st.keys.is_some_and(|k| k.monitor == ui.ctx.monitor) || st.seeking.is_some();
+    let handle = (horizontal && t.can_seek && active).then(|| tint.mix(ui.c.text, 0.5));
+    ui.p.fill(rail, rail.h / 2.0, ui.c.track);
+    if ui.animate_progress && st.glide_progress(t) && v < 1.0 {
+        ui.out.playback = Some(Playback { rail, tint, handle, at: t.at });
+    } else {
+        let fill = rect(rail.x, rail.y, rail.w * v, rail.h);
+        ui.p.fill(ui.fixed(fill, rail), rail.h / 2.0, tint);
+        if let Some(col) = handle {
+            ui.p.circle(ui.fixed(rect(fill.right(), rail.y, 0.0, rail.h), rail).x, rail.cy(), rail.h, col);
+        }
+    }
+    if horizontal && t.can_seek {
+        let hit = rect(rail.x, ui.p.area().h - 12.0, rail.w, 12.0);
+        let s = ui.spot(hit, tr("Position"), 0.0, Act::Slide(Slide::Seek));
+        s.role = Role::Slider;
+        s.glow = None;
+        s.value = v;
+        s.detail = format!("{} / {}", countdown(st.playhead(t) as i64), countdown(t.duration as i64));
+        s.tip = Some(s.detail.clone());
+    }
+}
+
 fn song(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
     let c = ui.c;
     let full = ui.p.measure(&t.title, 13.0, 600);
-    let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
+    let progress = st.cfg.pill.progress && t.duration > 0.0;
+    let clock = progress && (st.keys.is_some_and(|k| k.monitor == ui.ctx.monitor) || st.seeking.is_some());
+    let lift = if progress { 3.0 } else { 0.0 };
+    let (title, artist) = if t.artist.is_empty() && !clock { (r.offset(0.0, -lift), None) } else { (rect(r.x, 6.0 - lift, r.w, 18.0), Some(rect(r.x, 23.0 - lift, r.w, 16.0))) };
     let style = Ui::style(13.0, 600, c.text, Align::Left);
     if full > r.w && st.cfg.look.marquee && st.moves() && !st.saving() {
         ui.out.marquee = Some((title, t.title.clone(), style));
     } else {
         ui.p.text(&t.title, title, style);
     }
-    if let Some(a) = artist {
+    if let Some(mut a) = artist {
+        if clock {
+            let elapsed = countdown(st.playhead(t) as i64);
+            let total = countdown(t.duration as i64);
+            let width = ui.p.measure(&total, 10.5, 500).ceil() + 3.0;
+            let room = a.w - if t.artist.is_empty() { 0.0 } else { 58.0 };
+            if room >= 2.0 * width + 10.0 {
+                let time = a.cut_right(2.0 * width + 10.0);
+                ui.right(&format!("{elapsed} / {total}"), time, 10.5, 500, c.dim);
+                a.cut_right(6.0);
+            } else if room >= width {
+                ui.right(&elapsed, a.cut_right(width), 10.5, 500, c.dim);
+                a.cut_right(6.0);
+            }
+        }
         ui.text(&t.artist, a, 11.5, 400, c.dim);
     }
 }
@@ -1205,20 +1249,63 @@ fn song(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
 const LYRIC: f32 = 300.0;
 /// Whether the pill shows the words of the song.
 pub fn singing(st: &State) -> bool {
-    st.lyrics.as_ref().is_some_and(|l| !l.is_empty()) && st.music().is_some_and(|t| t.playing)
+    !st.cfg.pill.lyrics_pinned && st.lyrics.as_ref().is_some_and(|l| !l.is_empty()) && st.music().is_some_and(|t| t.playing)
 }
 fn sung(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
     let line = st.line().and_then(|i| Some(st.lyrics.as_ref()?.get(i)?.text.as_str())).filter(|l| !l.is_empty());
     let song = [t.title.as_str(), t.artist.as_str()];
-    let (line, below) = match line {
+    let (line, mut below) = match line {
         Some(l) => (l, song.iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" – ")),
         None => (song[0], song[1].to_string()),
     };
+    if st.seeking.is_some() {
+        below = format!("{} / {}", countdown(st.playhead(t) as i64), countdown(t.duration as i64));
+    }
     // A long line is written smaller before it is cut short.
-    let size = [13.5, 12.5, 11.5].into_iter().find(|s| ui.p.measure(line, *s, 600) <= r.w).unwrap_or(11.5);
-    let high = if below.is_empty() { r.center(r.w, 22.0) } else { rect(r.x, 5.0, r.w, 20.0) };
+    let sizes = if st.cfg.pill.lyrics_pinned { [16.0, 14.5, 13.0] } else { [13.5, 12.5, 11.5] };
+    let size = sizes.into_iter().find(|s| ui.p.measure(line, *s, 600) <= r.w).unwrap_or(11.5);
+    let r = r.center(r.w, PILL_H).offset(0.0, if st.cfg.pill.progress && t.duration > 0.0 { -3.0 } else { 0.0 });
+    let high = if below.is_empty() { r.center(r.w, 22.0) } else { rect(r.x, r.y + 4.0, r.w, 21.0) };
     ui.out.verse = Some((high, line.into(), Ui::style(size, 600, ui.c.text, Align::Center)));
-    ui.center(&below, rect(r.x, 24.0, r.w, 15.0), 11.0, 400, ui.c.dim);
+    ui.center(&below, rect(r.x, r.y + 25.0, r.w, 15.0), 11.0, 400, ui.c.dim);
+}
+
+pub fn lyrics_pin(st: &State) -> (char, &'static str, Act) {
+    let pinned = st.cfg.pill.lyrics_pinned;
+    let (glyph, label) = if pinned { (g::UNPIN, tr("Unpin lyrics")) } else { (g::PIN, tr("Pin lyrics")) };
+    (glyph, label, Act::Set(std::rc::Rc::new(move |c| c.pill.lyrics_pinned = !pinned)))
+}
+
+fn play_button(ui: &mut Ui, r: Rect, glyph: char, label: &str) {
+    let tint = music_color(ui.st);
+    let ink = if tint.contrast(Color::BLACK) > tint.contrast(Color::WHITE) { Color::BLACK } else { Color::WHITE };
+    ui.p.circle(r.cx(), r.cy(), r.h * 0.42, tint);
+    ui.p.icon(glyph, r, 13.0, ink);
+    ui.spot(r, label, r.h / 2.0, Act::Media(Cmd::Toggle)).tip = Some(label.into());
+}
+
+/// The words and artwork are the drag surface. Only the controls consume clicks.
+pub fn lyrics_widget(ui: &mut Ui) {
+    let st = ui.st;
+    let Some(t) = st.music() else { return };
+    let a = ui.p.area();
+    let mut row = a.inset(10.0, 0.0);
+    if st.cfg.pill.progress && t.duration > 0.0 {
+        music_progress(ui, t, rect(20.0, a.h - 9.0, (a.w - 40.0).max(1.0), 3.0), true);
+        row.cut_bottom(7.0);
+    }
+    let (glyph, label, act) = lyrics_pin(st);
+    ui.icon_button(row.cut_right(32.0).center(32.0, 32.0), glyph, label, act);
+    let (glyph, label) = if t.playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+    play_button(ui, row.cut_right(36.0).center(36.0, 36.0), glyph, label);
+    if row.w >= 200.0 {
+        let art = row.cut_left(46.0).center(40.0, 40.0);
+        match &st.cover {
+            Some(k) => ui.p.image(&k.1, art, 11.0, 1.0),
+            None => ui.picture(&IconRef::App(t.app.clone()), art),
+        }
+    }
+    sung(ui, st, t, row.inset(4.0, 0.0));
 }
 fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
     let now = st.pill(ctx.monitor);
@@ -1286,13 +1373,12 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
         }
         Pill::Media => {
             let Some(t) = &st.track else { return };
-            if st.cfg.pill.progress && t.duration > 0.0 {
+            let progress = st.cfg.pill.progress && t.duration > 0.0;
+            if progress {
                 f.add(0.0, |ui, _| {
-                    // Along the straight part of the edge.
                     let a = ui.p.area();
-                    let line = rect(a.h / 2.0, a.h - 4.5, a.w - a.h, 2.0);
-                    ui.p.fill(line, 1.0, c.track);
-                    ui.p.fill(ui.fixed(rect(line.x, line.y, (line.w * (t.now() / t.duration) as f32).max(2.0), line.h), line), 1.0, music_color(st));
+                    let rail = rect(COVER, a.h - 8.5, a.w - COVER - 18.0, 3.0);
+                    music_progress(ui, t, rail, true);
                 });
             }
             f.gap(8.0);
@@ -1304,16 +1390,15 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 }
             });
             f.gap(10.0);
-            let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
-            let shown = w.clamp(60.0, 210.0);
             let Some(keys) = st.keys.filter(|k| k.monitor == ctx.monitor && st.cfg.pill.keys) else {
                 if singing(st) {
                     f.add(LYRIC.min(ctx.w * 0.16), |ui, r| sung(ui, st, t, r));
                 } else {
-                    f.add(shown, |ui, r| song(ui, st, t, r));
+                    let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
+                    f.add(w.clamp(60.0, 210.0), |ui, r| song(ui, st, t, r));
                 }
                 f.gap(14.0);
-                f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0), music_color(st))));
+                f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0).offset(0.0, if progress { -3.0 } else { 0.0 }), music_color(st))));
                 f.gap(16.0);
                 return;
             };
@@ -1321,7 +1406,14 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             let room = keys.width - COVER;
             let left = room - 3.0 * KEY - 14.0;
             let step = if left >= 84.0 {
-                f.add(left, |ui, r| song(ui, st, t, r));
+                f.add(left, |ui, r| if singing(st) && st.seeking.is_none() { sung(ui, st, t, r) } else { song(ui, st, t, r) });
+                f.gap(6.0);
+                KEY
+            } else if progress && left >= 36.0 {
+                f.add(left, |ui, r| {
+                    ui.center(&countdown(st.playhead(t) as i64), rect(r.x, 3.0, r.w, 17.0), 12.0, 600, c.text);
+                    ui.center(&countdown(t.duration as i64), rect(r.x, 20.0, r.w, 15.0), 10.5, 400, c.dim);
+                });
                 f.gap(6.0);
                 KEY
             } else {
@@ -1337,8 +1429,10 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             }
             for (can, glyph, label, cmd) in all {
                 f.add(step, |ui, r| {
-                    let r = r.center(30.0, 30.0);
-                    if can {
+                    let r = r.center(30.0, 30.0).offset(0.0, if progress { -4.0 } else { 0.0 });
+                    if matches!(cmd, Cmd::Toggle) {
+                        play_button(ui, r, glyph, label);
+                    } else if can {
                         ui.icon_button(r, glyph, label, Act::Media(cmd));
                     } else {
                         // It keeps its place, so that the others keep theirs.
@@ -1548,9 +1642,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
             if st.cfg.pill.progress && t.duration > 0.0 {
                 f.gap(5.0);
                 f.add(2.0, |ui, r| {
-                    let r = r.center(26.0, 2.0);
-                    ui.p.fill(r, 1.0, c.track);
-                    ui.p.fill(ui.fixed(rect(r.x, r.y, (r.w * (t.now() / t.duration) as f32).max(2.0), r.h), r), 1.0, music_color(st));
+                    music_progress(ui, t, r.center(26.0, 2.0), false);
                 });
             }
             f.gap(6.0);
@@ -1712,6 +1804,76 @@ mod tests {
         use super::*;
         let st = State::new(Default::default(), plain());
         assert!(matches!(whole(&st, Island::ShowDesktop, 0), Some((_, Act::ShowDesktop))));
+    }
+
+    #[test]
+    fn music_seek_keeps_the_controls_clear_and_locks_the_drag_preview() {
+        use super::*;
+        let easel = crate::ui::tests::Easel::new();
+        let ctx = crate::ui::tests::screen(1080.0);
+        let mut st = crate::ui::tests::state();
+        st.cfg.pill.progress = true;
+        st.cfg.pill.keys = true;
+        st.track = Some(crate::state::tests::track("player", true));
+        st.keys = Some(Keys { monitor: ctx.monitor, width: 335.0, hold: true });
+        let pill = |st: &State| {
+            easel.draw(st, ctx, (335.0, PILL_H), |ui| {
+                ui.animate_progress = true;
+                draw(ui, Island::Pill);
+            })
+        };
+        let out = pill(&st);
+        let p = out.playback.unwrap();
+        let bar = out.spots.iter().find(|s| s.role == Role::Slider).unwrap();
+        assert_eq!((bar.r.x, bar.r.w), (p.rail.x, p.rail.w));
+        assert!(bar.r.h >= 12.0 && bar.r.bottom() <= PILL_H);
+        assert!(out.spots.iter().filter(|s| matches!(s.act, Act::Media(_))).all(|s| s.r.bottom() <= bar.r.y));
+        smooth_compose::parts::playback(&easel.gfx, p.rail, p.tint, p.handle, 0.0, std::time::Duration::from_secs(200)).unwrap();
+        st.seeking = Some(0.75);
+        st.track.as_mut().unwrap().position = 8.0;
+        let held = pill(&st);
+        assert!(held.playback.is_none());
+        assert_eq!(held.spots.iter().find(|s| s.role == Role::Slider).unwrap().value, 0.75);
+        st.seeking = None;
+        st.track.as_mut().unwrap().playing = false;
+        assert!(pill(&st).playback.is_none());
+        st.track.as_mut().unwrap().can_seek = false;
+        assert!(!pill(&st).spots.iter().any(|s| s.role == Role::Slider));
+        st.cfg.pill.progress = false;
+        st.track.as_mut().unwrap().playing = true;
+        assert!(pill(&st).playback.is_none());
+    }
+
+    #[test]
+    fn pinned_lyrics_keep_a_drag_area_and_return_to_the_pill() {
+        use super::*;
+        let mut st = crate::ui::tests::state();
+        let ctx = crate::ui::tests::screen(1080.0);
+        let easel = crate::ui::tests::Easel::new();
+        st.cfg.pill.lyrics = true;
+        st.cfg.pill.progress = true;
+        st.track = Some(crate::state::tests::track("player", true));
+        st.lyrics = Some([smooth_core::lyrics::Line { at: 0.0, text: "Line".into() }].into());
+        assert!(singing(&st));
+        let Act::Set(pin) = lyrics_pin(&st).2 else { panic!() };
+        pin(&mut st.cfg);
+        st.cfg.pill.lyrics_at = Some((90, 120));
+        st.cfg = smooth_core::config::Config::parse(&st.cfg.text().unwrap());
+        assert!(!singing(&st));
+        let r = crate::layout::lyrics(&st, ctx);
+        assert_eq!((r.x, r.y), (90.0, 120.0));
+        for rtl in [false, true] {
+            st.rtl = rtl;
+            let out = easel.draw(&st, ctx, (r.w, r.h), lyrics_widget);
+            let (line, text, _) = out.verse.unwrap();
+            assert_eq!(text, "Line");
+            assert!(!out.spots.iter().any(|s| s.r.contains(line.cx(), line.cy())));
+            let slider = out.spots.iter().find(|s| s.role == Role::Slider).unwrap();
+            assert!(out.spots.iter().filter(|s| s.role != Role::Slider).all(|s| s.r.bottom() <= slider.r.y));
+        }
+        let Act::Set(unpin) = lyrics_pin(&st).2 else { panic!() };
+        unpin(&mut st.cfg);
+        assert!(singing(&st));
     }
 
     #[test]
