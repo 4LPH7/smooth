@@ -541,6 +541,9 @@ impl<'a> Painter<'a> {
     }
     /// One line, vertically centred in `a`, ending with an ellipsis when it does not fit.
     pub fn text(&self, s: &str, a: Rect, t: TextStyle) {
+        self.caption(s, a, t, false)
+    }
+    pub fn caption(&self, s: &str, a: Rect, t: TextStyle, outline: bool) {
         if let Some(cut) = self.gfx.shared.cut.borrow_mut().as_mut() {
             let (w, h) = self.gfx.shared.measured(s, t.size, t.weight, t.wrap.then_some(a.w), self.zero());
             if a.w > 0.0 && if t.wrap { h > a.h + 0.5 } else { w > a.w + 0.05 } {
@@ -568,6 +571,14 @@ impl<'a> Painter<'a> {
             let _ = l.SetTypography(&sh.tabular, DWRITE_TEXT_RANGE { startPosition: 0, length: utf.len() as u32 });
             // The marks above and below Arabic letters may stick out of a line; its sides are kept by the ellipsis.
             let clip = if rtl && !t.wrap { D2D1_DRAW_TEXT_OPTIONS_NONE } else { D2D1_DRAW_TEXT_OPTIONS_CLIP };
+            // Reuse the shaped line for contrast when it floats over arbitrary windows.
+            if outline {
+                if let Some(shade) = self.brush(Color::BLACK.alpha(0.55)) {
+                    for (dx, dy) in [(-0.85, 0.2), (0.85, 0.2), (0., -0.8), (0., 1.2), (0., 2.)] {
+                        self.dc.DrawTextLayout(v2(a.x + dx, a.y + dy), &l, &shade, clip);
+                    }
+                }
+            }
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | clip);
         }
     }

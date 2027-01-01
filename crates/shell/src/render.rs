@@ -456,9 +456,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Quick(Quick::Vpn)
         }
         "sound" => What::Quick(Quick::Sound),
-        "lyrics-widget" => {
+        "lyrics-widget" | "lyrics-docked" | "lyrics-controls" => {
             sing(st);
             st.cfg.pill.lyrics_pinned = true;
+            st.lyrics_controls = name == "lyrics-controls";
+            st.cfg.pill.lyrics_docked = name == "lyrics-docked";
             What::Lyrics
         }
         "player-lyrics" => {
@@ -867,7 +869,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
         }
         for (r, t, s) in out.marquee.iter().chain(&out.verse) {
             p.mirror(st.rtl);
-            p.text(t, if st.rtl { r.mirror(p.size.0) } else { *r }, *s);
+            p.caption(t, if st.rtl { r.mirror(p.size.0) } else { *r }, *s, *w == What::Lyrics && st.bare_lyrics());
             p.mirror(false);
         }
         if let Some(r) = out.caret {
@@ -974,7 +976,9 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: 
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, r, views::radius(st, x, (r.w, r.h)));
+                if *x != What::Lyrics || !st.bare_lyrics() {
+                    glass(p, st, r, views::radius(st, x, (r.w, r.h)));
+                }
                 view(p, st, ctx, x, r, scroll);
                 if let Some(f) = st.start_folder().filter(|_| *x == What::Start) {
                     let sheet = What::StartFolder(f.id);

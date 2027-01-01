@@ -903,7 +903,7 @@ impl Overlay {
             // It opens to where one reads on.
             (&mut self.menu, menu, (st.rtl as u8 as f32, 0.0)),
             (&mut self.sub, mine(&shown.sub), (0., 0.)),
-            (&mut self.lyrics, lyrics, (0.5, 0.5)),
+            (&mut self.lyrics, lyrics, (0.5, 0.0)),
             (&mut self.note, card, (0.5, 0.5)),
             (&mut self.tip, tip, grow),
         ];
@@ -1348,7 +1348,9 @@ impl Overlay {
                 Some((r.x, r.y))
             };
             let (lx, ly) = f.local(x, y).or_else(below)?;
-            Some((s, f.page.hit(lx, ly)))
+            // At rest the accessible controls have no pointer targets. The entire lyric can be dragged.
+            let place = if s == Slot::Lyrics && f.page.has_wave() { None } else { f.page.hit(lx, ly) };
+            Some((s, place))
         })
     }
     pub fn spot(&self, s: Slot, p: Place) -> Option<(&Spot, Rect)> {
@@ -1388,12 +1390,12 @@ impl Overlay {
     }
 
     pub fn levels(&self, v: &[f32; 5], time: Duration) {
-        for (_, s) in &self.bar {
+        for s in self.bar.iter().map(|b| &b.1).chain(&self.lyrics) {
             s.page.levels(v, time);
         }
     }
     pub fn has_wave(&self) -> bool {
-        self.bar.iter().any(|b| self.side.shows(b.0) && b.1.page.has_wave())
+        self.lyrics.as_ref().is_some_and(|s| s.page.has_wave()) || self.bar.iter().any(|b| self.side.shows(b.0) && b.1.page.has_wave())
     }
 
     /// Where an island goes to be over the edge of the screen, `pull` pixels to the side. A pill that lies on an upright bar
@@ -1636,7 +1638,7 @@ impl Overlay {
         let furthest = self.bar.iter().map(|b| &b.1).chain(&self.lyrics).map(|s| self.seat(s.rect).far()).fold(self.depth, f32::max);
         let rest = (!open).then(|| ((furthest + REACH) * self.scale).ceil() as i32);
         let full = if self.edge.upright() { self.m.w } else { self.m.h };
-        let mut left = self.bar.iter().map(|b| b.1.glass.left(now)).max().unwrap_or_default();
+        let mut left = self.bar.iter().map(|b| &b.1).chain(&self.lyrics).map(|s| s.glass.left(now)).max().unwrap_or_default();
         // Only the transparent drawing window stays large between quick toggles.
         // The input region and Home controls disappear on dismissal as usual.
         if let Some(until) = self.home_shrink_after {

@@ -726,6 +726,8 @@ pub struct State {
     pub no_place: Cell<Option<isize>>,
     /// The words of the song that plays. None of them can be known, too; `None` means nobody has said yet.
     pub lyrics: Option<Arc<[Line]>>,
+    /// Only while the pinned widget is hovered, focused or recently tapped.
+    pub lyrics_controls: bool,
     /// The brightness, 0–1, after its keys were pressed, and until when the pill shows it.
     pub light: Option<(f32, Instant)>,
     pub hint: Option<Hint>,
@@ -948,6 +950,7 @@ impl State {
             told_until: None,
             no_place: Cell::new(None),
             lyrics: None,
+            lyrics_controls: false,
             light: None,
             hint: None,
             keys: None,
@@ -1351,6 +1354,10 @@ impl State {
     /// The primary bar, or the first enabled bar when the primary is off.
     pub fn lyrics_widget(&self, monitor: isize) -> bool {
         self.main == monitor && self.cfg.pill.lyrics && self.cfg.pill.lyrics_pinned && self.music().is_some()
+    }
+    /// High contrast keeps a solid backing. A docked widget has its own compact glass.
+    pub fn bare_lyrics(&self) -> bool {
+        !self.lyrics_controls && !self.cfg.pill.lyrics_docked && self.pal.edge.is_none()
     }
     /// The number of the line that is being sung.
     pub fn line(&self) -> Option<usize> {

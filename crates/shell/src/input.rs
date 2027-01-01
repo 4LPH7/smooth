@@ -69,7 +69,7 @@ pub enum Grab {
     Beside,
     /// The settings, taken where there is nothing to click: where the pointer was, and how far from the middle they were.
     Sheet((f32, f32), (f32, f32)),
-    /// Pointer offset from the upper left of the pinned lyrics.
+    /// Grip relative to the centre and top, shared by the compact and open sizes.
     Lyrics(f32, f32),
 }
 
@@ -294,7 +294,9 @@ impl App {
             Grab::Window | Grab::Beside => {}
             Grab::Tray => self.drag_tray(),
             Grab::Lyrics(dx, dy) => {
-                self.st.cfg.pill.lyrics_at = Some(((x - dx).round() as i32, (y - dy).round() as i32));
+                self.st.cfg.pill.lyrics_docked = false;
+                let width = crate::layout::lyrics(&self.st, self.screens[n].ctx).w;
+                self.st.cfg.pill.lyrics_at = Some(((x - dx - width * 0.5).round() as i32, (y - dy).round() as i32));
                 self.screens[n].move_lyrics(&self.st, self.motion);
             }
             Grab::Sheet(from, was) => {
@@ -398,6 +400,14 @@ impl App {
         }
     }
 
+    pub fn lyrics_controls(&mut self) {
+        let show = matches!(self.hover, Some((_, Slot::Lyrics, _))) || matches!(self.focus, Some((_, Slot::Lyrics, _))) || self.waiting(Tick::LyricsTouch);
+        if self.st.lyrics_controls != show {
+            self.st.lyrics_controls = show;
+            self.dirty |= topic::MEDIA;
+        }
+    }
+
     /// The pointer is at a point of screen `n`, or has left it.
     pub fn point(&mut self, n: usize, at: Option<(f32, f32)>) {
         let win = self.screens[n].input;
@@ -429,6 +439,7 @@ impl App {
             return;
         }
         let was = std::mem::replace(&mut self.hover, hit);
+        self.lyrics_controls();
         self.media_keys();
         // Another surface than before: that one loses its highlight.
         if let Some((w, slot, _)) = was.filter(|w| hit.is_none_or(|h| (h.0, h.1) != (w.0, w.1))) {
@@ -746,9 +757,9 @@ impl App {
         }
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
             if slot == Slot::Lyrics && button == Button::Left {
-                let r = crate::layout::lyrics(&self.st, self.screens[n].ctx);
+                let Some(s) = self.screens[n].surface(slot) else { return };
                 win::capture(Some(h));
-                self.grab = Grab::Lyrics(x - r.x, y - r.y);
+                self.grab = Grab::Lyrics(x - s.rect.cx(), y - s.rect.y);
                 return;
             }
             if slot == Slot::Sheet && button == Button::Left && matches!(self.screens[n].surface(Slot::Sheet).map(|s| &s.what), Some(What::Settings(_))) {
@@ -942,6 +953,7 @@ impl App {
     fn save_lyrics_position(&mut self) {
         if let Some(s) = self.screens.iter().find(|s| s.surface(Slot::Lyrics).is_some()) {
             let r = crate::layout::lyrics(&self.st, s.ctx);
+            self.st.cfg.pill.lyrics_docked = crate::layout::dock_lyrics(&self.st, s.ctx, r);
             self.st.cfg.pill.lyrics_at = Some((r.x.round() as i32, r.y.round() as i32));
             self.unsaved.config = true;
             self.after(Tick::Save, 400);
@@ -1797,6 +1809,7 @@ impl App {
             }
         }
         self.focus = f;
+        self.lyrics_controls();
         if let Some((w, slot, p)) = f {
             if let Some(n) = self.index(w) {
                 let _ = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.focus(cx, &s.what.clone(), Some(p)));
@@ -2353,6 +2366,13 @@ impl App {
                 self.cancel(Tick::Hold);
                 self.finger_feels(None);
                 self.finger = None;
+                if matches!(on, Some((Slot::Lyrics, _))) && matches!(lift, Lift::Tap | Lift::Drop) {
+                    self.later(Tick::LyricsTouch, RESTS.as_millis() as u64);
+                    self.lyrics_controls();
+                    if matches!((lift, on), (Lift::Tap, Some((_, None)))) {
+                        return;
+                    }
+                }
                 match lift {
                     Lift::Nothing => {}
                     Lift::Tap => {

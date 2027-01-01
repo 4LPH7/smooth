@@ -180,6 +180,7 @@ pub struct Glass {
     dome: SpriteVisual,
     /// Subtle micro-frost grain eliminating gradient banding on live/wallpaper glass.
     grain: SpriteVisual,
+    grain_alpha: Cell<f32>,
     /// Dynamic cursor-reactive radial optical glint tracking the hovered pointer.
     glint: SpriteVisual,
     glint_brush: CompositionRadialGradientBrush,
@@ -327,6 +328,7 @@ impl Glass {
             tint,
             dome,
             grain,
+            grain_alpha: Cell::new(0.0),
             glint,
             glint_brush,
             glint_on: Cell::new(false),
@@ -498,13 +500,9 @@ impl Glass {
 
         // Fine micro-frost grain kills 8-bit wallpaper gradient banding.
         self.grain.SetBrush(&s.grain)?;
-        self.grain.SetOpacity(if is_solid {
-            0.0
-        } else if p.dark {
-            0.54
-        } else {
-            0.40
-        })?;
+        let alpha = if p.dark { 0.54 } else { 0.40 };
+        self.grain_alpha.set(alpha);
+        self.grain.SetOpacity(if self.bare.get() { 0.0 } else { alpha })?;
         self.grain.SetIsVisible(!is_solid && s.frosted)?;
 
         // Dynamic cursor-reactive specular sheen stops.
@@ -694,7 +692,8 @@ impl Glass {
         if self.bare.replace(on) == on {
             return Ok(());
         }
-        let parts: [Visual; 7] = [self.lens.cast()?, self.dome.cast()?, self.grain.cast()?, self.shadow.cast()?, self.backdrop.cast()?, self.tint.cast()?, self.rim.cast()?];
+        fade(&self.grain, None, if on { 0.0 } else { self.grain_alpha.get() }, time, Duration::ZERO)?;
+        let parts: [Visual; 7] = [self.lens.cast()?, self.dome.cast()?, self.bevel.cast()?, self.shadow.cast()?, self.backdrop.cast()?, self.tint.cast()?, self.rim.cast()?];
         parts.iter().try_for_each(|v| fade(v, None, if on { 0.0 } else { 1.0 }, time, Duration::ZERO))
     }
     /// It ends where windows begin, so it throws no shadow on them.

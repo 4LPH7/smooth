@@ -1482,6 +1482,7 @@ mod tests {
             "pill.words",
             "pill.quiet",
             "pill.lyrics_at",
+            "pill.lyrics_docked",
             "search.own",
             "search.hidden",
             "alerts.muted",

@@ -296,13 +296,13 @@ impl Verse {
     }
     /// `on` and `time` are the way it moves and fades; without a spring the text is simply replaced. `rtl`: as `Painter::mirror`.
     #[allow(clippy::too_many_arguments)]
-    pub fn show(&mut self, gfx: &Rc<Gfx>, scale: f32, text: &str, style: TextStyle, rtl: bool, on: Option<Spring>, time: Duration) -> Result<()> {
+    pub fn show(&mut self, gfx: &Rc<Gfx>, scale: f32, text: &str, style: TextStyle, rtl: bool, outline: bool, on: Option<Spring>, time: Duration) -> Result<()> {
         let size = self.visual.Size()?;
         let kids = self.visual.Children()?;
         let new = gfx.layer()?;
         new.paint(size.X / scale, size.Y / scale, scale, |p| {
             p.mirror(rtl);
-            p.text(text, p.area(), style)
+            p.caption(text, p.area(), style, outline)
         })?;
         if let Some(old) = self.gone.take() {
             kids.Remove(&old.visual)?;

@@ -614,6 +614,10 @@ impl Page {
         let k = cx.scale;
         let p = px(at, k);
         let swap = change.map(|(shift, _)| shift);
+        let outline = matches!(w, What::Lyrics) && cx.st.bare_lyrics();
+        if matches!(w, What::Lyrics) {
+            glass.bare(outline, if swap.is_some() { cx.motion.content_in() } else { Duration::ZERO })?;
+        }
         let band = self
             .out
             .tab_band
@@ -628,7 +632,7 @@ impl Page {
             }
         }
         // An island a little different: the new picture is there before the old one goes, so what is in both does not move.
-        let soft = swap.is_some() && matches!(w, What::Island(_)) && !cx.motion.content_in().is_zero();
+        let soft = swap.is_some() && matches!(w, What::Island(_) | What::Lyrics) && !cx.motion.content_in().is_zero();
         if soft {
             let new = cx.gfx.layer()?;
             self.stage.Children()?.InsertAbove(&new.visual, &self.chrome.visual)?;
@@ -645,7 +649,7 @@ impl Page {
             out = ui.done();
         })?;
         self.out = out;
-        self.parts(cx, soft)?;
+        self.parts(cx, soft, outline)?;
         self.sprites(cx)?;
         let (body, day) = (self.body.take(), self.day.take());
         self.body = self.lay(cx, w, body, self.out.body, None, swap)?;
@@ -670,7 +674,7 @@ impl Page {
         Ok(())
     }
 
-    fn parts(&mut self, cx: &Cx, soft: bool) -> Result<()> {
+    fn parts(&mut self, cx: &Cx, soft: bool, outline: bool) -> Result<()> {
         let (k, pal, kids) = (cx.scale, &cx.st.pal, self.stage.Children()?);
         let area = (self.size.w, self.size.h);
         if let Some(r) = self.out.segment {
@@ -776,10 +780,10 @@ impl Page {
                     self.verse = Some((r, String::new(), v));
                 }
                 // Another theme writes the same words anew.
-                let now = format!("{t}\n{:?}", s.color);
+                let now = format!("{t}\n{:?} {outline}", s.color);
                 if let Some(v) = self.verse.as_mut().filter(|v| v.1 != now) {
                     let (on, time) = cx.motion.verse();
-                    v.2.show(cx.gfx, k, &t, s, cx.st.rtl, on, time)?;
+                    v.2.show(cx.gfx, k, &t, s, cx.st.rtl, outline, on, time)?;
                     v.1 = now;
                 }
             }

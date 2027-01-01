@@ -910,6 +910,8 @@ pub struct PillCfg {
     pub lyrics: bool,
     /// Show synced lyrics on their own, leaving the music controls on the bar.
     pub lyrics_pinned: bool,
+    /// Keep the compact player centred on the upper edge across display changes.
+    pub lyrics_docked: bool,
     /// Desktop position in logical pixels, clamped to the display when drawn.
     pub lyrics_at: Option<(i32, i32)>,
 }
@@ -1245,6 +1247,7 @@ impl Default for PillCfg {
             player: false,
             lyrics: false,
             lyrics_pinned: false,
+            lyrics_docked: false,
             lyrics_at: None,
         }
     }

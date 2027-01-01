@@ -243,8 +243,12 @@ pub fn corner(st: &State, ctx: Ctx, c: Corner, s: (f32, f32)) -> Rect {
 pub fn lyrics(st: &State, ctx: Ctx) -> Rect {
     let lo = corner(st, ctx, Corner::TopLeft, (0.0, 0.0));
     let hi = corner(st, ctx, Corner::BottomRight, (0.0, 0.0));
-    let w = 424.0_f32.min((hi.x - lo.x).max(1.0));
-    let h = 66.0;
+    let compact = st.cfg.pill.lyrics_docked && !st.lyrics_controls;
+    let w = (if compact { 352.0_f32 } else { 424.0 }).min((hi.x - lo.x).max(1.0));
+    let h = if compact { 44.0 } else { 66.0 };
+    if st.cfg.pill.lyrics_docked {
+        return rect(((lo.x + hi.x - w) * 0.5).round(), lo.y, w, h);
+    }
     // Keep the initial drawing window close to the bar, even when the bar is on the side.
     let at = match st.cfg.bar.edge {
         Edge::Left => (lo.x + GAP, (lo.y + hi.y - h) * 0.5),
@@ -254,6 +258,11 @@ pub fn lyrics(st: &State, ctx: Ctx) -> Rect {
     };
     let (x, y) = st.cfg.pill.lyrics_at.map_or(at, |(x, y)| (x as f32, y as f32));
     rect(x.round().clamp(lo.x, (hi.x - w).max(lo.x)), y.round().clamp(lo.y, (hi.y - h).max(lo.y)), w, h)
+}
+
+/// Only snap on release. The pointer stays in control right up to the edge.
+pub fn dock_lyrics(st: &State, ctx: Ctx, r: Rect) -> bool {
+    r.y <= corner(st, ctx, Corner::TopLeft, (0.0, 0.0)).y + 24.0
 }
 
 pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
@@ -449,6 +458,21 @@ mod tests {
                 assert!(edge.seat((ctx.w, ctx.h), r).off >= strip(&st));
             }
         }
+    }
+    #[test]
+    fn lyrics_dock_expands_from_the_top_and_releases_below_the_snap_zone() {
+        let (mut ctx, mut st) = screen(1440.0, 810.0);
+        st.cfg.pill.lyrics_at = Some((10, 0));
+        assert!(dock_lyrics(&st, ctx, lyrics(&st, ctx)));
+        st.cfg.pill.lyrics_docked = true;
+        let compact = lyrics(&st, ctx);
+        st.lyrics_controls = true;
+        let expanded = lyrics(&st, ctx);
+        assert_eq!((compact.cx(), compact.y), (expanded.cx(), expanded.y));
+        assert!(compact.w < expanded.w && compact.h < expanded.h);
+        ctx.w = 1024.0;
+        assert_eq!(lyrics(&st, ctx).cx(), 512.0);
+        assert!(!dock_lyrics(&st, ctx, expanded.offset(0.0, 48.0)));
     }
     #[test]
     fn popovers_clear_the_bar_on_every_edge() {

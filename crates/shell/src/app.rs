@@ -78,6 +78,8 @@ pub enum Tick {
     Tip,
     /// The pointer has rested on the music in the pill.
     Keys,
+    /// A touch has no hover. Briefly keep the widget controls after a tap.
+    LyricsTouch,
     /// The next line of the song.
     Line,
     /// Ask for the words of what has been playing for a moment.
@@ -1075,6 +1077,7 @@ impl App {
                 }
             }
             Tick::Peek => self.peek_now(),
+            Tick::LyricsTouch => self.lyrics_controls(),
             Tick::Line => self.dirty |= topic::MEDIA,
             Tick::Lyrics => self.ask_lyrics(),
             // Nothing may change between press and release.
@@ -2298,6 +2301,8 @@ impl App {
         self.end_peek();
         (self.shown, self.hover, self.edge, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None, None);
         self.st.keys = None;
+        self.st.lyrics_controls = false;
+        self.cancel(Tick::LyricsTouch);
         self.grab = crate::input::Grab::None;
         self.st.pin_drag = None;
         self.st.start_folder = None;
