@@ -980,6 +980,7 @@ pub fn watch(post: Post<Change>) {
         let what = match ev {
             EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED if (NO_BANNERS.load(Relaxed) || BANNERS.get().is_some()) && is_banner(h) => return banner(h, ev == EVENT_OBJECT_UNCLOAKED),
             EVENT_SYSTEM_FOREGROUND => {
+                crate::taskbar::foreground_changed();
                 follow(h);
                 Change::Foreground
             }

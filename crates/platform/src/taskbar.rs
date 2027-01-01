@@ -223,7 +223,7 @@ fn needs_autohide(state: u32) -> bool {
 /// Hide a single Explorer taskbar window immediately without calling `ABM_SETSTATE`, which
 /// can make Explorer re-evaluate and re-show secondary taskbars.
 pub fn cover_window(h: HWND) {
-    if RETURNED.load(SeqCst) || !hidden() || !unsafe { IsWindowVisible(h).as_bool() } || !is_explorer_bar(h) {
+    if leave_visible() || !hidden() || !unsafe { IsWindowVisible(h).as_bool() } || !is_explorer_bar(h) {
         return;
     }
     unsafe {
@@ -261,6 +261,59 @@ fn solid(h: HWND) {
 /// It is not ours, or is being given back, so nobody may hide it again. A copy that never took it leaves it alone, even
 /// if there is a note of another one.
 static RETURNED: AtomicBool = AtomicBool::new(true);
+/// Explorer draws Task View above ordinary topmost windows. Lend it its own bar
+/// without giving up our tray host or changing the saved state used on exit.
+static TASK_VIEW: AtomicBool = AtomicBool::new(false);
+
+fn leave_visible() -> bool {
+    RETURNED.load(SeqCst) || TASK_VIEW.load(SeqCst)
+}
+
+fn task_view_open() -> bool {
+    use crate::wins;
+    let h = unsafe { GetForegroundWindow() };
+    if h.is_invalid() || !matches!(wins::class(h).as_str(), wins::ISLAND | "MultitaskingViewFrame") {
+        return false;
+    }
+    // Alt+Tab and the volume flyout can use the very same window class.
+    let pid = wins::pid(h);
+    pid != 0 && wins::is_shell(pid) && wins::title(crate::util::id(h)) == "Task View"
+}
+
+/// Read the foreground again on the worker. A quick Win+Tab, Esc can finish
+/// before Explorer even answers the first request.
+pub(crate) fn foreground_changed() {
+    if !RETURNED.load(SeqCst) && TASK_VIEW.load(SeqCst) != task_view_open() {
+        ask(|| {
+            if RETURNED.load(SeqCst) || !hidden() {
+                return;
+            }
+            let view = task_view_open();
+            if TASK_VIEW.swap(view, SeqCst) != view {
+                apply_visibility(view);
+            }
+        });
+    }
+}
+
+fn apply_visibility(view: bool) {
+    if view {
+        for h in explorer_bars() {
+            solid(h);
+            let _ = unsafe { ShowWindowAsync(h, SW_SHOWNA) };
+        }
+        // With auto-hide enabled, even Task View only gets a two-pixel strip.
+        set_state(0);
+    } else {
+        // Out of sight first: that needs no answer.
+        for h in explorer_bars() {
+            cover_one(h);
+        }
+        clear_all();
+        set_state(ABS_AUTOHIDE);
+        clear_all();
+    }
+}
 
 pub fn hidden() -> bool {
     note().exists()
@@ -272,23 +325,24 @@ pub fn hide() {
             return;
         }
         RETURNED.store(false, SeqCst);
-        // Out of sight first: that needs no answer.
-        for h in explorer_bars() {
-            cover_one(h);
-        }
-        clear_all();
-        set_state(ABS_AUTOHIDE);
-        clear_all();
+        let view = task_view_open();
+        TASK_VIEW.store(view, SeqCst);
+        apply_visibility(view);
     });
 }
 /// Hide what Explorer has made anew, such as the taskbar of another screen.
 pub fn cover() {
+    if TASK_VIEW.load(SeqCst) {
+        // Our own windows taking focus don't trigger the foreground hook.
+        foreground_changed();
+        return;
+    }
     if RETURNED.load(SeqCst) || !hidden() {
         return;
     }
     if explorer_bars().into_iter().filter(|h| cover_one(*h)).count() > 0 {
         ask(|| {
-            if !RETURNED.load(SeqCst) && hidden() {
+            if !leave_visible() && hidden() {
                 clear_all();
             }
         });
@@ -299,10 +353,10 @@ pub fn cover() {
 pub fn ensure_autohide() {
     cover();
     ask(|| {
-        if RETURNED.load(SeqCst) || !hidden() {
+        if leave_visible() || !hidden() {
             return;
         }
-        let state = unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32;
+        let state = state();
         if needs_autohide(state) {
             set_state(ABS_AUTOHIDE);
             cover();
@@ -313,7 +367,7 @@ pub fn ensure_autohide() {
 pub fn cover_again() {
     cover();
     ask(|| {
-        if !RETURNED.load(SeqCst) && hidden() {
+        if !leave_visible() && hidden() {
             clear_all();
             // Being told makes Explorer arrange its taskbars anew, and it may show one of them again over that.
             if state() & ABS_AUTOHIDE == 0 {
@@ -340,6 +394,7 @@ pub fn restore() {
         return;
     }
     RETURNED.store(true, SeqCst);
+    TASK_VIEW.store(false, SeqCst);
     let show = || {
         for h in &bars {
             unsafe {
@@ -484,6 +539,31 @@ impl Drop for Strip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "opens Windows Task View, run with Smooth replacing the taskbar"]
+    fn task_view_lends_explorer_the_bar_until_escape() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+        let bar = crate::util::hwnd(main_bar());
+        let covered = || is_clear(bar) || !unsafe { IsWindowVisible(bar) }.as_bool();
+        let wait = |ready: &dyn Fn() -> bool| {
+            (0..80).any(|_| {
+                std::thread::sleep(Duration::from_millis(25));
+                ready()
+            })
+        };
+        assert!(hidden() && !bar.is_invalid() && covered() && !task_view_open());
+        assert!(crate::desks::task_view());
+        let usable = wait(&|| unsafe {
+            let mut r = RECT::default();
+            task_view_open() && !covered() && GetWindowRect(bar, &mut r).is_ok() && GetAncestor(WindowFromPoint(POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }), GA_ROOT) == bar
+        });
+        if task_view_open() {
+            assert!(crate::keys::shortcut(&[], VK_ESCAPE));
+        }
+        assert!(wait(&|| !task_view_open() && covered() && !needs_autohide(state())));
+        assert!(usable, "Explorer must receive clicks at the centre of the bar");
+    }
 
     #[test]
     #[ignore = "shows the real desktop twice, run with Smooth replacing the taskbar"]
