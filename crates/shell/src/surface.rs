@@ -608,6 +608,53 @@ impl Page {
         Ok(())
     }
 
+    /// The shell widens around its centre. Keep the existing live bars and verse
+    /// at their screen coordinates, including any in-progress line transition.
+    fn dock_resize(&mut self, cx: &Cx, width: f32) -> Result<()> {
+        let dx = (width - self.size.w) * 0.5;
+        if let Some((r, _, wave)) = &mut self.wave {
+            r.x += dx;
+            glide(&wave.visual, r.x, r.y, None)?;
+        }
+        if let Some((r, _, verse)) = &mut self.verse {
+            r.x += dx;
+            glide(&verse.visual, r.x, r.y, None)?;
+        }
+        if cx.motion.reduced {
+            return Ok(());
+        }
+        if cx.st.lyrics_controls {
+            // A quick reversal can leave a fading row from the previous width.
+            for (_, v, _) in &self.gone {
+                let at = v.Offset()?;
+                v.SetOffset(Vector3 { X: at.X + dx, ..at })?;
+            }
+            // The growing clip uncovers the controls below the stationary lyric.
+            return fade(&self.chrome.visual, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO);
+        }
+        let old = std::mem::replace(&mut self.chrome, cx.gfx.layer()?);
+        let kids = self.stage.Children()?;
+        kids.InsertAbove(&self.chrome.visual, &old.visual)?;
+        let time = cx.motion.content_out();
+        let mut retire = |v: Visual| -> Result<()> {
+            if dx != 0.0 {
+                let at = v.Offset()?;
+                v.SetOffset(Vector3 { X: at.X + dx, ..at })?;
+            }
+            fade(&v, None, 0.0, time, Duration::ZERO)?;
+            self.gone.push((self.stage.clone(), v, Instant::now() + time));
+            Ok(())
+        };
+        retire(old.visual.cast()?)?;
+        if let Some((_, rail)) = self.playback.take() {
+            retire(rail.cast()?)?;
+        }
+        if let Some((_, _, title)) = self.marquee.take() {
+            retire(title.visual.cast()?)?;
+        }
+        Ok(())
+    }
+
     /// `at`: the glass' target in units of the interface. `swap`: another list under the same
     /// chrome, so the list slides/cross-fades and starts at its top, however alike the two lists are.
     fn paint(&mut self, cx: &Cx, glass: &Glass, w: &What, at: Rect, change: Option<(views::Shift, u32)>) -> Result<()> {
@@ -616,7 +663,10 @@ impl Page {
         let swap = change.map(|(shift, _)| shift);
         let outline = matches!(w, What::Lyrics) && cx.st.bare_lyrics();
         if matches!(w, What::Lyrics) {
-            glass.bare(outline, if swap.is_some() { cx.motion.content_in() } else { Duration::ZERO })?;
+            glass.bare(outline, Duration::ZERO)?;
+            if swap.is_some() && cx.st.cfg.pill.lyrics_docked {
+                self.dock_resize(cx, p.w)?;
+            }
         }
         let band = self
             .out
@@ -632,7 +682,7 @@ impl Page {
             }
         }
         // An island a little different: the new picture is there before the old one goes, so what is in both does not move.
-        let soft = swap.is_some() && matches!(w, What::Island(_) | What::Lyrics) && !cx.motion.content_in().is_zero();
+        let soft = swap.is_some() && matches!(w, What::Island(_)) && !cx.motion.content_in().is_zero();
         if soft {
             let new = cx.gfx.layer()?;
             self.stage.Children()?.InsertAbove(&new.visual, &self.chrome.visual)?;
@@ -1351,6 +1401,14 @@ impl Surface {
         }
         self.what = what.clone();
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
+        // Floating lyrics trade the entire line for a player. The dock keeps
+        // its header and only reveals the controls below it.
+        let lyrics = *what == What::Lyrics && change != views::Change::InPlace;
+        if lyrics && (change == views::Change::Page || !cx.st.cfg.pill.lyrics_docked) {
+            self.glass.bare(cx.st.bare_lyrics(), cx.motion.content_in())?;
+            self.swapped = true;
+            change = views::Change::Page;
+        }
         if change == views::Change::Content {
             // The chrome is painted again where it stands; only the list slides and cross-fades.
             self.key = key;
@@ -1379,7 +1437,14 @@ impl Surface {
             // The pages change places even if they do not move: one of them would stay for good.
             // Level feedback should already be legible on its first frame.
             let level = matches!(what, What::Island(Island::Pill)) && matches!(cx.st.pill(cx.ctx.monitor), Pill::Volume | Pill::Light);
-            let entered = if level {
+            let entered = if lyrics && !cx.motion.reduced {
+                // Fade the rail and controls together without a blank frame between layouts.
+                let dy = if cx.st.lyrics_controls { -4.0 } else { 3.0 };
+                for v in [&next.root, &next.above] {
+                    fade(v, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
+                }
+                go(&next.stage, h!("Offset.Y"), Some(dy * cx.scale), 0.0, cx.motion.slide(), Duration::ZERO)
+            } else if level {
                 fade(&next.root, Some(0.45), 1.0, out, Duration::ZERO)
             } else if matches!(what, What::Quick(_) | What::Start) {
                 // Keep text at its final scale while navigating or starting a search.
@@ -1389,13 +1454,15 @@ impl Surface {
                 next.enter(cx.motion, self.glass.anchor())
             };
             let was = std::mem::replace(&mut self.page, next);
-            let left = was.leave(out, cx.motion.slide(), shift_offset(shift, -10. * cx.scale, -7. * cx.scale));
+            let drift = if lyrics { (0.0, 0.0) } else { shift_offset(shift, -10. * cx.scale, -7. * cx.scale) };
+            let left = was.leave(out, cx.motion.slide(), drift);
             self.old.push((was, Instant::now() + out));
             entered.and(left)?;
         } else if sized || other || dirty & views::topics(what) != 0 {
             self.page.paint(cx, &self.glass, what, r, None)?;
         }
         self.rect = r;
+        let spring = if lyrics && spring.is_some() { cx.motion.slide() } else { spring };
         self.glass.move_to(self.shape(cx, r), spring)
     }
     /// Colours or sizes changed: start over, without a transition.

@@ -1400,7 +1400,7 @@ impl Overlay {
             };
             let (lx, ly) = f.local(x, y).or_else(below)?;
             // At rest the accessible controls have no pointer targets. The entire lyric can be dragged.
-            let place = if s == Slot::Lyrics && f.page.has_wave() { None } else { f.page.hit(lx, ly) };
+            let place = if s == Slot::Lyrics && !st.lyrics_controls { None } else { f.page.hit(lx, ly) };
             Some((s, place))
         })
     }

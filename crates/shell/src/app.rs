@@ -78,6 +78,8 @@ pub enum Tick {
     Tip,
     /// The pointer has rested on the music in the pill.
     Keys,
+    /// Allow a short detour across the rounded edge of the expanded player.
+    LyricsLeave,
     /// A touch has no hover. Briefly keep the widget controls after a tap.
     LyricsTouch,
     /// The next line of the song.
@@ -1077,7 +1079,7 @@ impl App {
                 }
             }
             Tick::Peek => self.peek_now(),
-            Tick::LyricsTouch => self.lyrics_controls(),
+            Tick::LyricsLeave | Tick::LyricsTouch => self.lyrics_controls(),
             Tick::Line => self.dirty |= topic::MEDIA,
             Tick::Lyrics => self.ask_lyrics(),
             // Nothing may change between press and release.
@@ -2304,6 +2306,7 @@ impl App {
         self.st.lyrics_controls = false;
         self.st.lyrics_drag = None;
         self.cancel(Tick::LyricsTouch);
+        self.cancel(Tick::LyricsLeave);
         self.grab = crate::input::Grab::None;
         self.st.pin_drag = None;
         self.st.start_folder = None;
@@ -2383,9 +2386,10 @@ impl App {
     /// The compositor advances the rail. Only text, accessibility and the static fallback need ticks.
     fn progress(&self) -> bool {
         let st = &self.st;
+        let clock = st.lyrics_controls && st.cfg.pill.lyrics_docked && self.sees_lyrics_widget();
         st.cfg.pill.progress
             && st.seeking.is_none()
-            && st.track.as_ref().is_some_and(|t| t.playing && t.duration > 0.0 && (!st.glide_progress(t) || st.keys.is_some() || crate::uia::listening()))
+            && st.track.as_ref().is_some_and(|t| t.playing && t.duration > 0.0 && (clock || !st.glide_progress(t) || st.keys.is_some() || crate::uia::listening()))
             && (self.sees_music() || self.sees_lyrics_widget())
     }
     /// The screen where the pointer is on music in the pill, and how wide that is. On an upright bar the pill has more to

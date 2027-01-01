@@ -239,14 +239,24 @@ pub fn corner(st: &State, ctx: Ctx, c: Corner, s: (f32, f32)) -> Rect {
     let x = if left { far(Edge::Left) } else { ctx.w - s.0 - far(Edge::Right) };
     rect(x, if top { far(Edge::Top) } else { ctx.h - s.1 - far(Edge::Bottom) }, s.0, s.1)
 }
+pub const LYRIC_WIDTH: f32 = 352.0;
+pub const LYRIC_HEIGHT: f32 = 44.0;
+
 /// A moved widget stays reachable after the resolution, scale or bar edge changes.
 pub fn lyrics(st: &State, ctx: Ctx) -> Rect {
     let lo = corner(st, ctx, Corner::TopLeft, (0.0, 0.0));
     let hi = corner(st, ctx, Corner::BottomRight, (0.0, 0.0));
     let docked = st.cfg.pill.lyrics_docked && st.lyrics_drag.is_none();
     let compact = docked && !st.lyrics_controls;
-    let w = (if compact { 352.0_f32 } else { 424.0 }).min((hi.x - lo.x).max(1.0));
-    let h = if compact { 44.0 } else { 66.0 };
+    let w = (if compact { LYRIC_WIDTH } else { 424.0 }).min((hi.x - lo.x).max(1.0));
+    // Keep the open layout under the hand until a drag actually ends.
+    let h = if compact {
+        LYRIC_HEIGHT
+    } else if st.cfg.pill.lyrics_docked {
+        104.0
+    } else {
+        66.0
+    };
     if docked {
         return rect(((lo.x + hi.x - w) * 0.5).round(), lo.y, w, h);
     }

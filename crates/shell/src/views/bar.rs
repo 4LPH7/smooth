@@ -1186,11 +1186,11 @@ pub fn shot_place(st: &State) -> Option<Rect> {
 const KEY: f32 = 30.0;
 const COVER: f32 = 48.0;
 
-fn music_progress(ui: &mut Ui, t: &smooth_platform::media::Track, rail: Rect, horizontal: bool) {
+fn music_progress(ui: &mut Ui, t: &smooth_platform::media::Track, rail: Rect, horizontal: bool, controls: bool) {
     let st = ui.st;
     let v = (st.playhead(t) / t.duration).clamp(0.0, 1.0) as f32;
     let tint = music_color(st);
-    let active = st.keys.is_some_and(|k| k.monitor == ui.ctx.monitor) || st.seeking.is_some();
+    let active = controls || st.seeking.is_some();
     let handle = (horizontal && t.can_seek && active).then(|| tint.mix(ui.c.text, 0.5));
     ui.p.fill(rail, rail.h / 2.0, ui.c.track);
     if ui.animate_progress && st.glide_progress(t) && v < 1.0 {
@@ -1218,13 +1218,13 @@ fn seek_spot(ui: &mut Ui, t: &smooth_platform::media::Track, rail: Rect) {
     s.tip = Some(s.detail.clone());
 }
 
-fn song(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
+fn song(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect, dock: bool) {
     let c = ui.c;
     let full = ui.p.measure(&t.title, 13.0, 600);
     let progress = st.cfg.pill.progress && t.duration > 0.0;
-    let clock = progress && (st.keys.is_some_and(|k| k.monitor == ui.ctx.monitor) || st.seeking.is_some());
-    let lift = if progress { 3.0 } else { 0.0 };
-    let (title, artist) = if t.artist.is_empty() && !clock { (r.offset(0.0, -lift), None) } else { (rect(r.x, 6.0 - lift, r.w, 18.0), Some(rect(r.x, 23.0 - lift, r.w, 16.0))) };
+    let clock = progress && (dock || st.keys.is_some_and(|k| k.monitor == ui.ctx.monitor) || st.seeking.is_some());
+    let lift = if progress && !dock { 3.0 } else { 0.0 };
+    let (title, artist) = if t.artist.is_empty() && !clock { (r.offset(0.0, -lift), None) } else { (rect(r.x, r.y + 6.0 - lift, r.w, 18.0), Some(rect(r.x, r.y + 23.0 - lift, r.w, 16.0))) };
     let style = Ui::style(13.0, 600, c.text, Align::Left);
     if full > r.w && st.cfg.look.marquee && st.moves() && !st.saving() {
         ui.out.marquee = Some((title, t.title.clone(), style));
@@ -1313,22 +1313,25 @@ fn transport_button(ui: &mut Ui, r: Rect, (can, glyph, label, cmd): (bool, char,
     }
 }
 
-/// Keep just the words and the five live frequency bands between interactions.
-fn idle_lyrics(ui: &mut Ui) {
+/// The compact line stays centred over the controls as the glass opens below it.
+fn lyric_header(ui: &mut Ui) {
     let st = ui.st;
-    let a = ui.p.area();
+    let mut a = ui.p.area();
     let docked = st.cfg.pill.lyrics_docked;
+    if docked {
+        a = a.cut_top(crate::layout::LYRIC_HEIGHT).center(a.w.min(crate::layout::LYRIC_WIDTH), crate::layout::LYRIC_HEIGHT);
+    }
     let line = lyric(st);
     let wave = if line.is_none() {
         a.center(28.0, 16.0)
     } else if docked {
-        rect(16.0, a.cy() - 9.0, 28.0, 18.0)
+        rect(a.x + 16.0, a.cy() - 9.0, 28.0, 18.0)
     } else {
         rect(a.cx() - 14.0, a.cy() + 9.0, 28.0, 14.0)
     };
     ui.out.wave = Some((wave, music_color(st)));
     if let Some(line) = line {
-        let r = if docked { rect(52.0, 0.0, a.w - 68.0, a.h) } else { rect(12.0, 5.0, a.w - 24.0, 34.0) };
+        let r = if docked { rect(a.x + 52.0, 0.0, (a.w - 68.0).max(1.0), a.h) } else { rect(12.0, 5.0, a.w - 24.0, 34.0) };
         let sizes = if docked { [15.0, 14.0, 13.0] } else { [19.0, 17.0, 15.0] };
         let size = sizes.into_iter().find(|s| ui.p.measure(line, *s, 600) <= r.w).unwrap_or(12.5);
         let ink = if st.bare_lyrics() { Color::WHITE } else { ui.c.text };
@@ -1341,11 +1344,18 @@ pub fn lyrics_widget(ui: &mut Ui) {
     let st = ui.st;
     let Some(t) = st.music() else { return };
     let a = ui.p.area();
-    let mut row = a.inset(10.0, 0.0);
+    let docked = st.cfg.pill.lyrics_docked;
+    let mut row = a.inset(if docked { 16.0 } else { 10.0 }, 0.0);
+    if docked || !st.lyrics_controls {
+        lyric_header(ui);
+    }
+    if docked && st.lyrics_controls {
+        row.cut_top(crate::layout::LYRIC_HEIGHT - 4.0);
+    }
     if st.cfg.pill.progress && t.duration > 0.0 {
         let rail = rect(20.0, a.h - 9.0, (a.w - 40.0).max(1.0), 3.0);
         if st.lyrics_controls {
-            music_progress(ui, t, rail, true);
+            music_progress(ui, t, rail, true, true);
         } else if t.can_seek {
             seek_spot(ui, t, rail);
         }
@@ -1365,7 +1375,7 @@ pub fn lyrics_widget(ui: &mut Ui) {
         transport_button(ui, r, button, st.lyrics_controls);
     }
     if !st.lyrics_controls {
-        return idle_lyrics(ui);
+        return;
     }
     if row.w >= 200.0 {
         let art = row.cut_left(46.0).center(40.0, 40.0);
@@ -1374,7 +1384,12 @@ pub fn lyrics_widget(ui: &mut Ui) {
             None => ui.picture(&IconRef::App(t.app.clone()), art),
         }
     }
-    sung(ui, st, t, row.inset(4.0, 0.0));
+    let text = row.inset(4.0, 0.0);
+    if docked {
+        song(ui, st, t, text.center(text.w, PILL_H), true);
+    } else {
+        sung(ui, st, t, text);
+    }
 }
 fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
     let now = st.pill(ctx.monitor);
@@ -1447,7 +1462,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 f.add(0.0, |ui, _| {
                     let a = ui.p.area();
                     let rail = rect(COVER, a.h - 8.5, a.w - COVER - 18.0, 3.0);
-                    music_progress(ui, t, rail, true);
+                    music_progress(ui, t, rail, true, st.keys.is_some_and(|k| k.monitor == ctx.monitor));
                 });
             }
             f.gap(8.0);
@@ -1464,7 +1479,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                     f.add(LYRIC.min(ctx.w * 0.16), |ui, r| sung(ui, st, t, r));
                 } else {
                     let w = f.sh.measure(&t.title, 13.0, 600, None).0.max(f.sh.measure(&t.artist, 11.5, 400, None).0).ceil() + 2.0;
-                    f.add(w.clamp(60.0, 210.0), |ui, r| song(ui, st, t, r));
+                    f.add(w.clamp(60.0, 210.0), |ui, r| song(ui, st, t, r, false));
                 }
                 f.gap(14.0);
                 f.add(26.0, |ui, r| ui.out.wave = Some((r.center(26.0, 20.0).offset(0.0, if progress { -3.0 } else { 0.0 }), music_color(st))));
@@ -1475,7 +1490,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             let room = keys.width - COVER;
             let left = room - 3.0 * KEY - 14.0;
             let step = if left >= 84.0 {
-                f.add(left, |ui, r| if singing(st) && st.seeking.is_none() { sung(ui, st, t, r) } else { song(ui, st, t, r) });
+                f.add(left, |ui, r| if singing(st) && st.seeking.is_none() { sung(ui, st, t, r) } else { song(ui, st, t, r, false) });
                 f.gap(6.0);
                 KEY
             } else if progress && left >= 36.0 {
@@ -1702,7 +1717,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
             if st.cfg.pill.progress && t.duration > 0.0 {
                 f.gap(5.0);
                 f.add(2.0, |ui, r| {
-                    music_progress(ui, t, r.center(26.0, 2.0), false);
+                    music_progress(ui, t, r.center(26.0, 2.0), false, false);
                 });
             }
             f.gap(6.0);
@@ -1943,6 +1958,35 @@ mod tests {
         let Act::Set(unpin) = lyrics_pin(&st).2 else { panic!() };
         unpin(&mut st.cfg);
         assert!(singing(&st));
+    }
+
+    #[test]
+    fn dock_hover_keeps_the_lyric_and_visualizer_in_place() {
+        use super::*;
+        let mut st = crate::ui::tests::state();
+        let ctx = crate::ui::tests::screen(1080.0);
+        let easel = crate::ui::tests::Easel::new();
+        st.cfg.pill.lyrics = true;
+        st.cfg.pill.lyrics_pinned = true;
+        st.cfg.pill.lyrics_docked = true;
+        st.cfg.pill.progress = true;
+        st.track = Some(crate::state::tests::track("player", true));
+        st.lyrics = Some([smooth_core::lyrics::Line { at: 0.0, text: "A long line that should stay in place throughout the transition".into() }].into());
+        for rtl in [false, true] {
+            st.rtl = rtl;
+            let frames = [false, true, false].map(|open| {
+                st.lyrics_controls = open;
+                let r = crate::layout::lyrics(&st, ctx);
+                let out = easel.draw(&st, ctx, (r.w, r.h), lyrics_widget);
+                let (line, _, style) = out.verse.unwrap();
+                if open {
+                    assert!(out.spots.iter().all(|s| s.r.y >= line.bottom() && s.r.bottom() <= r.h));
+                }
+                (line.offset(r.x, r.y), style.size, out.wave.unwrap().0.offset(r.x, r.y))
+            });
+            assert_eq!(frames[0], frames[1]);
+            assert_eq!(frames[0], frames[2]);
+        }
     }
 
     #[test]

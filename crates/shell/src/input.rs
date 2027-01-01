@@ -399,7 +399,7 @@ impl App {
     }
 
     pub fn lyrics_controls(&mut self) {
-        let show = matches!(self.hover, Some((_, Slot::Lyrics, _))) || matches!(self.focus, Some((_, Slot::Lyrics, _))) || self.waiting(Tick::LyricsTouch);
+        let show = matches!(self.hover, Some((_, Slot::Lyrics, _))) || matches!(self.focus, Some((_, Slot::Lyrics, _))) || self.waiting(Tick::LyricsTouch) || self.waiting(Tick::LyricsLeave);
         if self.st.lyrics_controls != show {
             self.st.lyrics_controls = show;
             self.dirty |= topic::MEDIA;
@@ -437,6 +437,12 @@ impl App {
             return;
         }
         let was = std::mem::replace(&mut self.hover, hit);
+        // Briefly tolerate crossing the rounded edge on the way to a control.
+        if matches!(hit, Some((_, Slot::Lyrics, _))) {
+            self.cancel(Tick::LyricsLeave);
+        } else if matches!(was, Some((_, Slot::Lyrics, _))) && !self.motion.reduced {
+            self.after(Tick::LyricsLeave, 70);
+        }
         self.lyrics_controls();
         self.media_keys();
         // Another surface than before: that one loses its highlight.
@@ -1863,8 +1869,10 @@ impl App {
                 self.show_focus(None);
             }
         }
-        if self.hover.is_some_and(|h| swapped.contains(&(h.0, h.1))) {
-            self.hover = None;
+        if let Some((win, slot, _)) = self.hover.filter(|h| swapped.contains(&(h.0, h.1))) {
+            // Docking can move the player away from the pointer. Forget the old
+            // button but retain the surface so the hit test below sees the exit.
+            self.hover = (slot == Slot::Lyrics).then_some((win, slot, None));
         }
         if self.panel() == Some(&What::Switcher) && self.switch_cursor.is_none() {
             // Once a window has closed, there is another one at the same place.
